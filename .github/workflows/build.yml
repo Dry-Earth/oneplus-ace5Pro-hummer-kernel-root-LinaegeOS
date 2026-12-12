@@ -1320,7 +1320,7 @@ jobs:
           ### SHA-256
 
           ${sha_block}
-          - `SukiSU-Nova-manager.apk`: `${SUKISU_APK_SHA256}`
+          - \`SukiSU-Nova-manager.apk\`: \`${SUKISU_APK_SHA256}\`
 
           ### 注意
 
