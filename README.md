@@ -122,6 +122,7 @@
 | `enable_bbr_default` | `false` | 默认拥塞控制设为 BBR（否则保持 cubic）；也可用 `BBR-enable` 模块运行时切换 |
 | `enable_nftables` | `false` | 集成 nftables（`NF_TABLES` + `NFT_*`，内建；保持 `struct net` ABI，不含 synproxy / flow offload）。开启且未给后缀时自动用 `-nft-test`（prerelease） |
 | `enable_nomount` | `true` | 集成 NoMount 内核（`CONFIG_NOMOUNT=y`，VFS 路径重定向）；`nm` / 元模块仍需单独安装 |
+| `enable_bpf_hardening` | `false` | 安全加固：`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`，开机即 `unprivileged_bpf_disabled=2`，消除 `Unprivileged eBPF … Spectre v2 BHB` 警告并让 `spectre_v2` 报告为 Mitigation。**唯一一处主动偏离官方 config 的开关**；开启且未给后缀时自动用 `-bpfhard` tag |
 | `tag_suffix` | 空 | Release tag 后缀。`-cgroup` = cgroup 正式变体（不占 Latest）；`*-test` = prerelease；其他值原样用于验证构建 |
 | `publish_release` | `true` | 是否创建 GitHub Release（定时任务恒为发布） |
 | `force` | `false` | 即使同 tag 的 Release 已存在也重编 |
@@ -146,6 +147,7 @@ build 任务（约 13–20 分钟）
  ├─ [BBR] 可选把默认拥塞控制改为 bbr
  ├─ [nftables] 应用 struct net ABI 补丁 + NF_TABLES / NFT_* 配置（可选）
  ├─ [NoMount] 复制 fs/nomount 源码 + CONFIG_NOMOUNT=y（默认开）
+ ├─ [BPF 加固] 可选禁用非特权 eBPF（CONFIG_BPF_UNPRIV_DEFAULT_OFF=y）
  ├─ 打包辅助模块（NTsync-perm.zip / BBR-enable.zip）
  ├─ 校验 CVE-2026-43499 修复仍在（6.6.144 上游已包含）
  ├─ 下载官方 boot.img（带 sha256 校验）
@@ -161,7 +163,7 @@ build 任务（约 13–20 分钟）
  └─ 发布 Release（定时任务或 publish_release=true）
 ```
 
-> **配置守卫**：构建会把最终 `.config` 与从官方 `boot.img` 提取的 `.config` 逐项比对；除 `CONFIG_LOCALVERSION`、`CONFIG_LOCALVERSION_AUTO` 和 `CONFIG_TMPFS_XATTR` 外，任何官方选项被打开/关闭都会让构建失败。页大小 / 页表级别（`CONFIG_ARM64_4K_PAGES`、`CONFIG_PGTABLE_LEVELS`）也会单独校验，确保与 `vendor_dlkm` 原厂模块 ABI 一致。
+> **配置守卫**：构建会把最终 `.config` 与从官方 `boot.img` 提取的 `.config` 逐项比对；除 `CONFIG_LOCALVERSION`、`CONFIG_LOCALVERSION_AUTO` 和 `CONFIG_TMPFS_XATTR` 外，任何官方选项被打开/关闭都会让构建失败。页大小 / 页表级别（`CONFIG_ARM64_4K_PAGES`、`CONFIG_PGTABLE_LEVELS`）也会单独校验，确保与 `vendor_dlkm` 原厂模块 ABI 一致。各 `enable_*` 开关打开时，它需要的符号会显式登记进守卫白名单（`expected_value`）——比如 `enable_bpf_hardening` 登记 `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`，`enable_extras` 登记 `CONFIG_NTFS3_FS=y`。白名单之外的偏离一律失败。
 
 ### 产物与命名
 
@@ -188,6 +190,7 @@ build 任务（约 13–20 分钟）
 | nftables 测试 | `lineage-24.0-<日期>-hummer-sukisu-susfs-nft-test` | ❌ | 默认 + nftables（不含 synproxy / flow offload） |
 | 全开 + nftables | `lineage-24.0-<日期>-hummer-sukisu-susfs-full-nft-test` | ❌ | 全开 + nftables |
 | 全开 + NoMount + nftables | `lineage-24.0-<日期>-hummer-sukisu-susfs-full-nomount-nft` | ❌ | 全开 + nftables + NoMount 内建 |
+| BPF 加固 | `lineage-24.0-<日期>-hummer-sukisu-susfs-bpfhard` | ❌ | 默认 + 禁用非特权 eBPF（手动开启且未填 suffix 时自动用这个 tag） |
 
 > 定时 20:00 的“全开”会自动读取 `workflow_dispatch` 下所有 `enable_*` 输入并全部置为 `true`；以后新增 `enable_*` 不需要再改全开列表（但仍需把功能接入 resolve / build 步骤）。同日期同 tag 的 Release 已存在且管理器未变时仍会跳过。
 
@@ -600,6 +603,46 @@ BBR_SLOW_START_AFTER_IDLE=0
 
 不想装模块、希望开机即 BBR，用 `enable_bbr_default=true` 构建。它会把 Kconfig 的默认算法切到 `DEFAULT_BBR`，并把默认队列设为 `fq`（`DEFAULT_FQ`）。两者都是 choice 推导出来的，不涉及结构体，kABI / 模块 CRC 不受影响。
 
+### 非特权 eBPF 加固（`enable_bpf_hardening`）
+
+`enable_bpf_hardening=true` 时合入 `config/hummer_bpf_hardening.config`，里面只有一个符号：
+
+```text
+CONFIG_BPF_UNPRIV_DEFAULT_OFF=y
+```
+
+上游 Kconfig 从 v5.16 起是 `default y`，但 Google 的 `arch/arm64/configs/gki_defconfig` 显式写了 `# CONFIG_BPF_UNPRIV_DEFAULT_OFF is not set`（android14-6.1 / android15-6.6 / android-mainline 都一样），所以官方 `boot.img` 和本仓库的默认构建开机都是 `kernel.unprivileged_bpf_disabled = 0`，并打印：
+
+```text
+WARNING: Unprivileged eBPF is enabled, data leaks possible via Spectre v2 BHB attacks!
+```
+
+`spectre_v2` 也因此报告 `Vulnerable: Unprivileged eBPF enabled` —— `cpu_show_spectre_v2()` 是每次读取时按 `_unprivileged_ebpf_enabled()` 现算的。开启该开关后开机初值变成 `2`：
+
+```c
+int sysctl_unprivileged_bpf_disabled __read_mostly =
+	IS_BUILTIN(CONFIG_BPF_UNPRIV_DEFAULT_OFF) ? 2 : 0;
+```
+
+拦截范围只有两条命令（`kernel/bpf/syscall.c` 的 `__sys_bpf`）：
+
+```c
+capable = bpf_capable() || !sysctl_unprivileged_bpf_disabled;
+if (!capable && (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD))
+	return -EPERM;
+```
+
+`BPF_OBJ_GET` / `LOOKUP_ELEM` / `UPDATE_ELEM` / `GET_NEXT_KEY` / `PROG_QUERY` 都不受影响，而 Android 的消费者恰好只需要这些：`bpfloader`、`netd` 以 root 身份创建并把对象 pin 到 `/sys/fs/bpf`，`system_server`、`statsd`、`gpuservice`、`lmkd`、`com.android.networkstack`、`MediaProvider` 只是取用已 pin 的对象（真机上这 6 个进程一共持有 72 个 bpf fd，`CapEff` 里都没有 CAP_BPF，全部照常工作）。
+
+真机实测（hummer，6.6.144，2026-12-12）：运行时写 `2` 后 `spectre_v2` 立刻变成 `Mitigation: CSV2, BHB`，`dumpsys netstats detail`（48 条 uid 记录）、每进程 GPU 内存、lmkd、wlan 计数器全部正常，logcat 无 EPERM、无 AVC denied、无进程重启、无 FATAL；写回 `0` 后恢复原状并重新打印那条 WARNING。
+
+注意事项：
+
+- `2` 是可逆的：root 随时 `echo 0 > /proc/sys/kernel/unprivileged_bpf_disabled` 还原；只有 `1` 是单向锁死（`locked_state = unpriv_enable == 1`）。
+- 只改一个全局变量初值，不动任何结构体 → 模块 CRC / `vendor_dlkm` ABI 不受影响。
+- 该 sysctl 属 `proc_bpf` SELinux 类型，普通 shell 连读都读不到（会 AVC denied），只有 root / `ksu` 域能改，所以它拦的其实只是"以普通 App 身份自己加载 eBPF"这类行为。
+- 这是**本仓库唯一一处主动偏离官方 config 的开关**，默认关闭；开启且未填 `tag_suffix` 时自动用 `-bpfhard`（不占 Latest）。定时 20:00 的全开版由 `full_profile.py` 自动枚举所有 `enable_*`，会带上它。
+
 ---
 
 ## 🧪 全功能构建与真机验证
@@ -616,6 +659,7 @@ BBR_SLOW_START_AFTER_IDLE=0
 | USB 串口 | `hummer_usbserial.config` | `USB_SERIAL` + `CH341` / `CP210X` / `PL2303` |
 | BBR 默认 | `hummer_bbr.config`（选 `DEFAULT_BBR` + `DEFAULT_FQ`） | `DEFAULT_TCP_CONG="bbr"` / `DEFAULT_NET_SCH="fq"` |
 | nftables | `scripts/apply_nftables_netns_patch.py` + `hummer_nftables.config` | `net->nft` 0 处 / `gencursor` 在 `nftables_pernet` / `NF_TABLES=y` |
+| eBPF 加固 | `hummer_bpf_hardening.config` | `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`（开机 `unprivileged_bpf_disabled=2`） |
 | 辅助模块 | `modules/ntsync`、`modules/bbr` 打 zip | 随 Release 上传 |
 
 ### CRC 结果
@@ -1235,6 +1279,7 @@ A：公开仓库连续 60 天无活动时 GitHub 可能暂停 schedule，手动 
 
 ## 📝 版本历史
 
+- **2026-12-12（eBPF 加固开关）**：新增 `enable_bpf_hardening`（默认关），开启后合入 `config/hummer_bpf_hardening.config`（`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`），开机即 `unprivileged_bpf_disabled=2`：消除 `Unprivileged eBPF … Spectre v2 BHB` 警告，`spectre_v2` 从 `Vulnerable: Unprivileged eBPF enabled` 变为 `Mitigation: CSV2, BHB`。内核对非 CAP_BPF 进程只拦 `BPF_MAP_CREATE` / `BPF_PROG_LOAD`，真机实测 netstats（48 条 uid）/ 每进程 GPU 内存 / lmkd / wlan 计数全部正常，无 EPERM、无 AVC、无进程重启；不改结构体，模块 CRC 不受影响；`2` 可逆（root 可 `echo 0` 还原）。这是唯一一处主动偏离官方 config 的开关，已登记进守卫白名单；手动开启且未填 suffix 时自动用 `-bpfhard` tag（不占 Latest），定时全开版自动包含。同时修正 `docs/known-logs.md`：`taint=4608` 是 `TAINT_OOT_MODULE`(4096) + `TAINT_WARN`(512)，512 正是 `pmic_arb_wait_for_done` 那条 WARN 置上的（旧文档误记为 staging driver）。
 - **2026-12-05（文档：容器 GPU / 良性日志）**：新增 [`docs/droidspaces-gpu.md`](docs/droidspaces-gpu.md)，记录 Droidspaces 容器（Kali / DryKali）的 Mesa 27 + LLVM 19.1 兼容层、kgsl 环境变量、部署/验证/回滚；新增 [`docs/known-logs.md`](docs/known-logs.md)，汇总 `pmic_arb_wait_for_done`、`fsck.f2fs` linker、unprivileged eBPF 三条良性日志的判定与可选加固。
 - **2026-12-03（LogBox）**：新增 `LogBox.zip` 辅助模块，提供 WebUI 和 `logctl` CLI，可查看内核/崩溃/ANR/tombstone/dropbox/KSU 日志，支持导出到 `/sdcard/Download/LogBox`，以及先备份再清理；随 Release 打包。
 - **2026-12-03（全开自动枚举）**：20:00 定时全开改为 `scripts/full_profile.py` 自动读取 `build.yml` 中所有 `enable_*` 输入并置为 `true`；新增功能只要按 `enable_*` 约定接入，就会自动进入全开版，不再维护单独列表。

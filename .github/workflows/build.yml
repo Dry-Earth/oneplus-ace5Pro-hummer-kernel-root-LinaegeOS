@@ -76,6 +76,10 @@ on:
         description: "集成 NoMount 内核支持（VFS 路径重定向；元模块仍需单独安装）"
         type: boolean
         default: true
+      enable_bpf_hardening:
+        description: "安全加固：CONFIG_BPF_UNPRIV_DEFAULT_OFF=y（开机 unprivileged_bpf_disabled=2，消除 Spectre-BHB eBPF 警告）"
+        type: boolean
+        default: false
       tag_suffix:
         description: "可选：Release tag 后缀（例如 -droidspaces-test，用于验证构建，不影响稳定版资产）"
         required: false
@@ -145,6 +149,7 @@ jobs:
       bbr_default: ${{ steps.meta.outputs.bbr_default }}
       nftables: ${{ steps.meta.outputs.nftables }}
       nomount: ${{ steps.meta.outputs.nomount }}
+      bpf_hardening: ${{ steps.meta.outputs.bpf_hardening }}
       tag_suffix: ${{ steps.meta.outputs.tag_suffix }}
       clang_sha: ${{ steps.meta.outputs.clang_sha }}
       sukisu_ref: ${{ steps.sukisu.outputs.driver_ref }}
@@ -172,6 +177,7 @@ jobs:
           ENABLE_BBR_DEFAULT: ${{ inputs.enable_bbr_default }}
           ENABLE_NFTABLES: ${{ inputs.enable_nftables }}
           ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+          ENABLE_BPF_HARDENING: ${{ inputs.enable_bpf_hardening }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           TAG_SUFFIX: ${{ inputs.tag_suffix }}
           DEVICE: ${{ env.DEVICE }}
@@ -201,6 +207,7 @@ jobs:
           if [ -z "${ENABLE_BBR_DEFAULT}" ]; then ENABLE_BBR_DEFAULT=false; fi
           if [ -z "${ENABLE_NFTABLES}" ]; then ENABLE_NFTABLES=false; fi
           if [ -z "${ENABLE_NOMOUNT}" ]; then ENABLE_NOMOUNT=true; fi
+          if [ -z "${ENABLE_BPF_HARDENING}" ]; then ENABLE_BPF_HARDENING=false; fi
           # nftables 是实验功能：未指定后缀时自动生成 -nft-test（prerelease，不占 Latest）
           if [ "${ENABLE_NFTABLES}" = "true" ] && [ -z "${TAG_SUFFIX:-}" ]; then
             if [ "${ENABLE_USB_SERIAL}" = "true" ]; then
@@ -217,6 +224,10 @@ jobs:
               TAG_SUFFIX=-usb
             fi
           fi
+          # BPF 加固版同理：这是主动偏离官方 config 的变体，不占 Latest
+          if [ -z "${TAG_SUFFIX:-}" ] && [ "${ENABLE_BPF_HARDENING}" = "true" ]; then
+            TAG_SUFFIX=-bpfhard
+          fi
           if [ "${ENABLE_CGROUP_LIMITS}" = "true" ] && [ "${ENABLE_DROIDSPACES}" != "true" ]; then
             echo "::error::enable_cgroup_limits requires enable_droidspaces"
             exit 1
@@ -225,7 +236,7 @@ jobs:
             echo "::error::enable_cgroup_limits is experimental; set tag_suffix (e.g. -cgroup-kabi-test)"
             exit 1
           fi
-          export ENABLE_SUSFS ENABLE_DROIDSPACES ENABLE_CGROUP_LIMITS ENABLE_NTSYNC ENABLE_EXTRAS ENABLE_USB_SERIAL ENABLE_BBR_DEFAULT ENABLE_NFTABLES ENABLE_NOMOUNT TAG_SUFFIX
+          export ENABLE_SUSFS ENABLE_DROIDSPACES ENABLE_CGROUP_LIMITS ENABLE_NTSYNC ENABLE_EXTRAS ENABLE_USB_SERIAL ENABLE_BBR_DEFAULT ENABLE_NFTABLES ENABLE_NOMOUNT ENABLE_BPF_HARDENING TAG_SUFFIX
           python3 scripts/resolve_build.py
 
       - name: Resolve latest official SukiSU Nova release
@@ -335,6 +346,7 @@ jobs:
       ENABLE_BBR_DEFAULT: ${{ needs.resolve.outputs.bbr_default }}
       ENABLE_NFTABLES: ${{ needs.resolve.outputs.nftables }}
       ENABLE_NOMOUNT: ${{ needs.resolve.outputs.nomount }}
+      ENABLE_BPF_HARDENING: ${{ needs.resolve.outputs.bpf_hardening }}
       TAG_SUFFIX: ${{ needs.resolve.outputs.tag_suffix }}
       SUKISU_REF: ${{ needs.resolve.outputs.sukisu_ref }}
       SUKISU_TAG: ${{ needs.resolve.outputs.sukisu_tag }}
@@ -790,6 +802,7 @@ jobs:
           ENABLE_BBR_DEFAULT: ${{ needs.resolve.outputs.bbr_default }}
           ENABLE_NFTABLES: ${{ needs.resolve.outputs.nftables }}
           ENABLE_NOMOUNT: ${{ needs.resolve.outputs.nomount }}
+          ENABLE_BPF_HARDENING: ${{ needs.resolve.outputs.bpf_hardening }}
         run: |
           set -euxo pipefail
           export PATH="${GITHUB_WORKSPACE}/clang-stock/bin:${PATH}"
@@ -823,6 +836,9 @@ jobs:
           if [ "${ENABLE_NOMOUNT}" = "true" ]; then
             args+=(--fragment config/hummer_nomount.config)
           fi
+          if [ "${ENABLE_BPF_HARDENING}" = "true" ]; then
+            args+=(--fragment config/hummer_bpf_hardening.config)
+          fi
           python3 scripts/prepare_config.py "${args[@]}"
           cd ws/common
           make ARCH=arm64 LLVM=1 olddefconfig
@@ -838,6 +854,7 @@ jobs:
           ENABLE_BBR_DEFAULT: ${{ needs.resolve.outputs.bbr_default }}
           ENABLE_NFTABLES: ${{ needs.resolve.outputs.nftables }}
           ENABLE_NOMOUNT: ${{ needs.resolve.outputs.nomount }}
+          ENABLE_BPF_HARDENING: ${{ needs.resolve.outputs.bpf_hardening }}
         run: |
           set -euxo pipefail
           export PATH="${GITHUB_WORKSPACE}/clang-stock/bin:${PATH}"
@@ -883,6 +900,9 @@ jobs:
           fi
           if [ "${ENABLE_NOMOUNT}" = "true" ]; then
             opts="${opts} CONFIG_NOMOUNT"
+          fi
+          if [ "${ENABLE_BPF_HARDENING}" = "true" ]; then
+            opts="${opts} CONFIG_BPF_UNPRIV_DEFAULT_OFF"
           fi
           for opt in ${opts}; do
             grep -q "^${opt}=y" .config || {
@@ -1032,6 +1052,11 @@ jobs:
               expected_value.update({
                   "CONFIG_NOMOUNT": "y",
               })
+          if os.environ.get("ENABLE_BPF_HARDENING") == "true":
+              # 主动偏离官方 config 的一处安全加固（见 config/hummer_bpf_hardening.config）
+              expected_value.update({
+                  "CONFIG_BPF_UNPRIV_DEFAULT_OFF": "y",
+              })
           # Kconfig 计算出来的符号，不写进 .config，允许缺失/变化
           computed = {"CONFIG_MODULE_SCMVERSION", "CONFIG_RUST_IS_AVAILABLE"}
 
@@ -1179,6 +1204,7 @@ jobs:
             echo "nomount_enabled: ${ENABLE_NOMOUNT}"
             echo "nomount_mode: built-in"
             echo "nomount_commit: ${NOMOUNT_COMMIT}"
+            echo "bpf_hardening_enabled: ${ENABLE_BPF_HARDENING}"
             echo "toolchain: ${CLANG_REV}"
             echo "manager_apk: SukiSU-Nova-manager.apk"
             echo "manager_apk_sha256: ${SUKISU_APK_SHA256}"
@@ -1188,7 +1214,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: hummer-${{ needs.resolve.outputs.variant }}-${{ needs.resolve.outputs.date }}${{ needs.resolve.outputs.droidspaces == 'true' && '-droidspaces' || '' }}${{ needs.resolve.outputs.cgroup_limits == 'true' && '-cgroup' || '' }}${{ needs.resolve.outputs.usb_serial == 'true' && '-usb' || '' }}${{ needs.resolve.outputs.nftables == 'true' && '-nft' || '' }}${{ needs.resolve.outputs.nomount == 'true' && '-nomount' || '' }}
+          name: hummer-${{ needs.resolve.outputs.variant }}-${{ needs.resolve.outputs.date }}${{ needs.resolve.outputs.droidspaces == 'true' && '-droidspaces' || '' }}${{ needs.resolve.outputs.cgroup_limits == 'true' && '-cgroup' || '' }}${{ needs.resolve.outputs.usb_serial == 'true' && '-usb' || '' }}${{ needs.resolve.outputs.nftables == 'true' && '-nft' || '' }}${{ needs.resolve.outputs.nomount == 'true' && '-nomount' || '' }}${{ needs.resolve.outputs.bpf_hardening == 'true' && '-bpfhard' || '' }}
           if-no-files-found: error
           retention-days: 14
           path: |
@@ -1233,6 +1259,9 @@ jobs:
           if [ "${ENABLE_NOMOUNT}" = "true" ]; then
             title="${title} + NoMount"
           fi
+          if [ "${ENABLE_BPF_HARDENING}" = "true" ]; then
+            title="${title} + BPF hardening"
+          fi
           case "${TAG_SUFFIX:-}" in
             ""|-cgroup|-usb|-cgroup-usb) ;;
             *) title="${title} (${TAG_SUFFIX#-})" ;;
@@ -1254,6 +1283,7 @@ jobs:
           - 扩展功能: $( [ "${ENABLE_EXTRAS}" = "true" ] && echo "TTL target / NTFS3" || echo "未启用" )
           - nftables: $( [ "${ENABLE_NFTABLES}" = "true" ] && echo "NF_TABLES + NFT_*（内建；不含 synproxy，保持 struct net ABI）" || echo "未启用" )
           - NoMount: $( [ "${ENABLE_NOMOUNT}" = "true" ] && echo "内核内建 CONFIG_NOMOUNT（仍需安装 NoMount 元模块）" || echo "未启用" )
+          - eBPF 加固: $( [ "${ENABLE_BPF_HARDENING}" = "true" ] && echo "CONFIG_BPF_UNPRIV_DEFAULT_OFF=y → 开机 unprivileged_bpf_disabled=2；只拦非特权进程的 BPF_MAP_CREATE / BPF_PROG_LOAD，netd/system_server/statsd/lmkd 等读取 pin 的功能不受影响（已真机验证）；root 仍可 echo 0 还原" || echo "未启用（与官方 boot.img config 一致）" )
           - USB 串口: $( [ "${ENABLE_USB_SERIAL}" = "true" ] && echo "CH341 / CP210x / PL2303（内置 USB_SERIAL）" || echo "仅厂商提供的 FTDI" )
           - BBR: $( [ "${ENABLE_BBR_DEFAULT}" = "true" ] && echo "默认拥塞控制 = bbr + fq" || echo "cubic（可装 BBR-enable 模块切换）" )
           - 辅助模块: NTsync-perm.zip（/dev/ntsync 权限）、BBR-enable.zip（运行时切换 BBR）、LogBox.zip（日志查看/导出/清理）
