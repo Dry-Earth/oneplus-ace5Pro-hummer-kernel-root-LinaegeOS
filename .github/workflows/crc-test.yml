@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [stock, droidspaces, droidspaces-cgroup, droidspaces-cgroup-kabi, droidspaces-ntsync, droidspaces-extras, droidspaces-nftables, droidspaces-nomount, droidspaces-bpfhard]
+        mode: [stock, droidspaces, droidspaces-cgroup, droidspaces-cgroup-kabi, droidspaces-ntsync, droidspaces-extras, droidspaces-nftables, droidspaces-nomount]
     steps:
       - name: Free disk space
         run: |
@@ -294,10 +294,6 @@ jobs:
               args+=(--fragment config/hummer_droidspaces.config
                      --fragment config/hummer_nomount.config)
               ;;
-            droidspaces-bpfhard)
-              args+=(--fragment config/hummer_droidspaces.config
-                     --fragment config/hummer_bpf_hardening.config)
-              ;;
             *)
               echo "unknown mode: ${MODE}"
               exit 1
@@ -349,15 +345,6 @@ jobs:
             grep -q '^CONFIG_NOMOUNT=y' .config
             test -e fs/nomount/nomount.c
             echo "nomount enabled"
-          fi
-          if [ "${MODE}" = "droidspaces-bpfhard" ]; then
-            grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y' .config
-            echo "unprivileged eBPF disabled by default"
-          fi
-          # 其余模式必须与官方 config 一致：该符号只能由 bpfhard 模式打开
-          if [ "${MODE}" != "droidspaces-bpfhard" ] && grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y' .config; then
-            echo "::error::CONFIG_BPF_UNPRIV_DEFAULT_OFF leaked into ${MODE}"
-            exit 1
           fi
 
       - name: Build vmlinux

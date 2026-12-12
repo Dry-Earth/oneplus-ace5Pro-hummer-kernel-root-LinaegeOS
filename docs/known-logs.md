@@ -6,7 +6,7 @@
 |---|---|---|---|
 | `pmic_arb_wait_for_done` | 原厂 SPMI/PMIC 模块 | 硬件节点不应答导致的 probe 超时 | 不要修 |
 | `fsck.f2fs: linker: Warning` | AOSP 用户态 linker | 启动早期 linker 配置未就绪 | 不要修 |
-| `Unprivileged eBPF is enabled` | arm64 Spectre-BHB 缓解代码 | 安全姿态提示 | 可选加固（构建开关 `enable_bpf_hardening`） |
+| `Unprivileged eBPF is enabled` | Android `netbpfload` 写 sysctl 触发 | 安全姿态提示（非故障） | 不要用内核 config 改；需要时运行时写 2 |
 
 ---
 
@@ -140,6 +140,19 @@ eBPF 程序运行在内核上下文，理论上可绕过 BHB 缓解做 Spectre-v
 kernel.unprivileged_bpf_disabled = 0
 ```
 
+注意这个 0 不是"没人改过"的默认值，而是 Android 平台主动写出来的：开机的 `netbpfload`（`/apex/com.android.tethering/bin/netbpfload`，以 root 运行）在 `NetBpfLoad.cpp` 里明确要求 0：
+
+```c
+if (runningAsRoot) {
+    // Linux 5.16-rc1 changed the default to 2 (disabled but changeable),
+    // but we need 0 (enabled)
+    if (writeProcSysFile("/proc/sys/kernel/unprivileged_bpf_disabled", "0\n") &&
+        isAtLeastKernelVersion(5, 13, 0)) return 1;
+}
+```
+
+6.4 之后内核改成"只要有人 write 这个 sysctl 就打印警告"，所以上面那条 WARNING 是 **netbpfload 写 0 触发的**，与 config 默认值无关。每次开机恰好一条，也是这个原因。2026-12-12 的 bugreport 能看到顺序：`KernelSU: ... exec: '/apex/com.android.tethering/bin/netbpfload'` → `NetBpfLoad: ... detected 5 of 5` → `WARNING: Unprivileged eBPF is enabled`，之后 BPF map 正常创建，没有 AVC / EPERM。
+
 ### 影响
 
 仅为理论攻击面。Android 自身的 netd / bpfloader / statsd 等以 root/system 身份加载 BPF，不依赖非特权开关（真机 `/sys/fs/bpf` 下的 map 目录都在，netd PID 正常）。
@@ -154,17 +167,11 @@ kernel.unprivileged_bpf_disabled = 0
 
 也就是说，BHB 缓解本身是开着的（`CONFIG_MITIGATE_SPECTRE_BRANCH_HISTORY=y`、`CPU features: detected: Spectre-BHB`），只是因为非特权 eBPF 没关，内核不敢宣称 `spectre_v2` 已缓解。把 `unprivileged_bpf_disabled` 设为 `2` 之后这一行会回到 Mitigation。
 
-### 可选加固
+### 为什么不加内核 config 开关
 
-**推荐方式：构建开关 `enable_bpf_hardening=true`**（合入 `config/hummer_bpf_hardening.config`，只有一个符号）：
+本仓库曾短暂加入 `enable_bpf_hardening`（`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`），CI 验证构建通过，但 2026-12-12 真机确认它在 Android 上空转：该符号只把初值改成 2（`IS_BUILTIN(CONFIG_BPF_UNPRIV_DEFAULT_OFF) ? 2 : 0`），随后被开机的 `netbpfload` 写回 0，WARNING 与 `spectre_v2: Vulnerable` 全部照旧。Google 的 `gki_defconfig` 也显式写了 `# CONFIG_BPF_UNPRIV_DEFAULT_OFF is not set`，与平台 loader 保持一致。所以该开关已移除，构建完全跟随官方 config。
 
-```text
-CONFIG_BPF_UNPRIV_DEFAULT_OFF=y
-```
-
-开机初值就是 2（`IS_BUILTIN(CONFIG_BPF_UNPRIV_DEFAULT_OFF) ? 2 : 0`）。默认构建仍然跟随官方 config（值为 0），该开关是本仓库唯一一处主动偏离官方 config 的地方，已登记进配置守卫白名单；手动开启且未填 `tag_suffix` 时自动用 `-bpfhard` tag，不占 Latest。定时 20:00 的全开版会自动带上。
-
-不想重编内核也可以运行时改，效果等价（同一个变量、同一个值）：
+**如果确实想收紧**，只能在 netbpfload 之后运行时改（root shell，或任意 `late_start` 模块的 `service.sh`；`late_start` 必然晚于 netbpfload）：
 
 ```bash
 # root shell
@@ -172,7 +179,10 @@ echo 2 > /proc/sys/kernel/unprivileged_bpf_disabled
 ```
 
 - 用 `2` 而不是 `1`：`1` 在本次开机内不可逆（`locked_state = unpriv_enable == 1`）；`2` 之后仍可 `echo 0` 改回。
-- 持久化写法（任意开机执行的模块 `service.sh`）：
+- 它只改变运行期状态：`spectre_v2` 回到 `Mitigation: CSV2, BHB`，但**开机那条 WARNING 仍会打印一次**（netbpfload 已先写 0）。
+- 这与平台意图相左，不建议做成默认。
+
+持久化写法（任意开机执行的模块 `service.sh`）：
 
 ```sh
 #!/system/bin/sh
@@ -209,7 +219,7 @@ if (!capable && (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD))
 
 ### 结论
 
-**可以不动，也可以开 `enable_bpf_hardening`。** 不动 = 与所有 GKI Android 设备一致；开了 = 少一个理论攻击面、`spectre_v2` 报告变好看，代价是与官方 config 多一处已登记的偏离。功能上两者在本机没有可观测差异。
+**保持官方默认即可。** 不动 = 与所有 GKI Android 设备一致，也是平台 BPF loader 的前提；确实想收紧就按上面的方法在 netbpfload 之后运行时写 `2`（可逆，但开机 WARNING 仍会出现一次），不要指望内核 config。2026-12-12 的真机结果证明 `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y` 在 Android 上是空转的，本仓库已不再提供该开关。
 
 ---
 
