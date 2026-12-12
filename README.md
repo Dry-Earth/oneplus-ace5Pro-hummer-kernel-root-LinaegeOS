@@ -178,6 +178,13 @@ build 任务（约 13–20 分钟）
 
 变体有两种：`sukisu-susfs`（默认）和 `sukisu`（关 SUSFS）。两者 tag 不同，互不覆盖。
 
+每个 Release 的正文都有 `### SHA-256` 小节，列出 AK3 zip、辅助模块 zip（LogBox / NTsync-perm / BBR-enable）、`boot.img` 和管理器 APK 的校验值，刷前对一下即可，不用自己下载后再算。GitHub 侧也保存了同样的值，可以交叉验证：
+
+```bash
+gh api repos/Dry-Earth/oneplus-sukisu-lineageos24/releases/tags/<tag> \
+  --jq '.assets[] | [.name, .digest] | @tsv'
+```
+
 在默认变体基础上还可以发几个**可选变体**：
 
 | 版本 | tag | Latest | 说明 |
