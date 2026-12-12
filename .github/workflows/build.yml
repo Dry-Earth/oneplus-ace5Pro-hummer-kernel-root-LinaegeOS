@@ -1266,6 +1266,14 @@ jobs:
             ""|-cgroup|-usb|-cgroup-usb) ;;
             *) title="${title} (${TAG_SUFFIX#-})" ;;
           esac
+          # 可刷入产物的 SHA-256 直接写进 Release 正文，省得下载后再算
+          sha_block=$(
+            for f in AK3-*.zip modules-zip/*.zip boot-*.img; do
+              [ -e "${f}" ] || continue
+              printf -- '- `%s`: `%s`\n' "$(basename "${f}")" "$(sha256sum "${f}" | cut -d' ' -f1)"
+            done
+          )
+          test -n "${sha_block}"
           cat > release-notes.md <<EOF
           ## ${title}
 
@@ -1308,6 +1316,11 @@ jobs:
           - 管理器: 安装 SukiSU-Nova-manager.apk（必须用这个，签名和内核校验值配套）
           - 首次刷入如果 AVB 报错，补一次：
             fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
+
+          ### SHA-256
+
+          ${sha_block}
+          - `SukiSU-Nova-manager.apk`: `${SUKISU_APK_SHA256}`
 
           ### 注意
 
