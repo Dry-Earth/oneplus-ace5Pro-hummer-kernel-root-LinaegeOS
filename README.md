@@ -118,7 +118,7 @@
 | `enable_cgroup_limits` | `false` | 实验：启用 `CFS_BANDWIDTH` / `CGROUP_PIDS`（`--cpus` / `--pids-limit`），自动应用 cgroup-limits kABI 补丁。**必须配合 `tag_suffix`**，否则拒绝运行 |
 | `enable_ntsync` | `true` | 集成 NTsync（`/dev/ntsync`，Wine / Proton / Winlator） |
 | `enable_extras` | `true` | 扩展：TTL target / NTFS3 |
-| `enable_usb_serial` | `false` | 额外 USB 串口驱动（CH341 / CP210x / PL2303）；开启时自动用 `-usb` tag |
+| `enable_usb_serial` | `false` | 额外 USB 串口驱动（FTDI / CH341 / CP210x / PL2303）；开启时自动用 `-usb` tag |
 | `enable_bbr_default` | `false` | 默认拥塞控制设为 BBR（否则保持 cubic）；也可用 `BBR-enable` 模块运行时切换 |
 | `enable_nftables` | `false` | 集成 nftables（`NF_TABLES` + `NFT_*`，内建；保持 `struct net` ABI，不含 synproxy / flow offload）。开启且未给后缀时自动用 `-nft-test`（prerelease） |
 | `enable_nomount` | `true` | 集成 NoMount 内核（`CONFIG_NOMOUNT=y`，VFS 路径重定向）；`nm` / 元模块仍需单独安装 |
@@ -142,7 +142,7 @@ build 任务（约 13–20 分钟）
  ├─ [SUSFS] 拉 susfs4ksu 补丁 → 打 50 补丁 → 应用两处修复（见下文）
  ├─ [容器] SYSVIPC kABI 补丁；[cgroup 限制] 追加 cgroup-limits kABI 补丁
  ├─ [NTsync] 应用 ntsync 驱动补丁（drivers/misc/ntsync.c + UAPI）
- ├─ [扩展] 合并 TTL / NTFS3；[USB 串口] CH341 / CP210x / PL2303
+ ├─ [扩展] 合并 TTL / NTFS3；[USB 串口] FTDI / CH341 / CP210x / PL2303
  ├─ [BBR] 可选把默认拥塞控制改为 bbr
  ├─ [nftables] 应用 struct net ABI 补丁 + NF_TABLES / NFT_* 配置（可选）
  ├─ [NoMount] 复制 fs/nomount 源码 + CONFIG_NOMOUNT=y（默认开）
@@ -189,7 +189,7 @@ gh api repos/Dry-Earth/oneplus-sukisu-lineageos24/releases/tags/<tag> \
 |---|---|---|---|
 | 默认（推荐） | `lineage-24.0-<日期>-hummer-sukisu-susfs` | ✅ | SUSFS + Droidspaces + NTsync + 扩展 |
 | 可选 cgroup 变体 | `lineage-24.0-<日期>-hummer-sukisu-susfs-cgroup` | ❌ | 同上 + `--cpus` / `--pids-limit` |
-| 可选 USB 串口变体 | `lineage-24.0-<日期>-hummer-sukisu-susfs-usb` | ❌ | 默认 + CH341 / CP210x / PL2303 |
+| 可选 USB 串口变体 | `lineage-24.0-<日期>-hummer-sukisu-susfs-usb` | ❌ | 默认 + FTDI / CH341 / CP210x / PL2303 |
 | cgroup + USB | `lineage-24.0-<日期>-hummer-sukisu-susfs-cgroup-usb` | ❌ | 两者都带 |
 | **全开版（定时 20:00）** | `lineage-24.0-<日期>-hummer-sukisu-susfs-full` | ❌ | 自动启用 `build.yml` 里所有 `enable_*`（当前：SUSFS、Droidspaces、cgroup、NTSync、extras、USB、BBR、nftables、NoMount） |
 | nftables 测试 | `lineage-24.0-<日期>-hummer-sukisu-susfs-nft-test` | ❌ | 默认 + nftables（不含 synproxy / flow offload） |
@@ -531,13 +531,15 @@ LineageOS 默认不带 `nft` 命令，可以从 Magisk 模块或容器（Kali）
 
 ```ini
 CONFIG_USB_SERIAL=y
+CONFIG_USB_SERIAL_FTDI_SIO=y
 CONFIG_USB_SERIAL_CH341=y
 CONFIG_USB_SERIAL_CP210X=y
 CONFIG_USB_SERIAL_PL2303=y
 ```
 
-- 只影响 CH340/CH341、CP210x、PL2303 三种芯片
-- **FTDI 和 CDC-ACM（Arduino / ESP32）不需要这个开关**：厂商 `vendor_dlkm` 自带 `ftdi_sio.ko`，内核自带 `cdc_acm`
+- 开启后 FTDI (`ftdi_sio`)、CH340/CH341、CP210x、PL2303 全部内建，不依赖 `vendor_dlkm`
+- **为什么 FTDI 也要内建**：官方 config 是 `USB_SERIAL=m` + `FTDI_SIO=m`，但内建子驱动必须先有内建的 `USB_SERIAL`；一旦 `USB_SERIAL=y`，厂商的 `ftdi_sio.ko` 自动加载时会先尝试 `modprobe usbserial`，而 `usbserial` 已内建，加载会因 `File exists` 中止，导致 FTDI 不可用。所以这里直接把 FTDI 一起编进内核。
+- 不开这个开关时保持官方行为：`USB_SERIAL=m` + `FTDI_SIO=m`，FTDI 仍由 `vendor_dlkm` 的 `ftdi_sio.ko` 提供，CDC-ACM（Arduino / ESP32）由内核自带 `cdc_acm` 负责
 - 开启后 tag 自动加 `-usb`（或 `-cgroup-usb`），不会覆盖默认稳定版
 
 验证：
@@ -677,7 +679,7 @@ if (!capable && (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD))
 | cgroup 限制 | `fix_cgroup_limits_kabi_6.6.89.patch` + `scripts/apply_cgroup_kabi_patch.py` 重定位 + `hummer_cgroup_test.config` | `pids_cgrp_id` / `CGROUP_SUBSYS_COUNT_ACTIVE` / `cfs_rq_bandwidth` / `CONFIG_CFS_BANDWIDTH=y` |
 | NTsync | `ntsync_base.patch` + `ntsync_compat_android15-6.6.patch` + `hummer_ntsync.config` | `drivers/misc/ntsync.c` / `CONFIG_NTSYNC=y` |
 | TTL / NTFS3 | `hummer_extras.config` | `CONFIG_NETFILTER_XT_TARGET_HL=y` / `CONFIG_NTFS3_FS=y` |
-| USB 串口 | `hummer_usbserial.config` | `USB_SERIAL` + `CH341` / `CP210X` / `PL2303` |
+| USB 串口 | `hummer_usbserial.config` | `USB_SERIAL` + `FTDI_SIO` / `CH341` / `CP210X` / `PL2303` |
 | BBR 默认 | `hummer_bbr.config`（选 `DEFAULT_BBR` + `DEFAULT_FQ`） | `DEFAULT_TCP_CONG="bbr"` / `DEFAULT_NET_SCH="fq"` |
 | nftables | `scripts/apply_nftables_netns_patch.py` + `hummer_nftables.config` | `net->nft` 0 处 / `gencursor` 在 `nftables_pernet` / `NF_TABLES=y` |
 | 辅助模块 | `modules/ntsync`、`modules/bbr` 打 zip | 随 Release 上传 |
@@ -698,7 +700,7 @@ if (!capable && (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD))
 
 ```bash
 # 内核配置
-zcat /proc/config.gz | grep -E 'CFS_BANDWIDTH|CGROUP_PIDS|NTSYNC|NTFS3|TARGET_HL|USB_SERIAL_CH341|DEFAULT_TCP_CONG'
+zcat /proc/config.gz | grep -E 'CFS_BANDWIDTH|CGROUP_PIDS|NTSYNC|NTFS3|TARGET_HL|USB_SERIAL_FTDI_SIO|USB_SERIAL_CH341|DEFAULT_TCP_CONG'
 
 # BBR
 cat /proc/sys/net/ipv4/tcp_congestion_control    # bbr
@@ -715,7 +717,7 @@ grep -w TTL /proc/net/ip_tables_targets
 grep -w ntfs3 /proc/filesystems
 
 # USB 串口
-ls /sys/bus/usb-serial/drivers                   # ch341-uart cp210x pl2303
+ls /sys/bus/usb-serial/drivers                   # ftdi_sio ch341-uart cp210x pl2303
 ```
 
 实测结果：
@@ -1299,6 +1301,7 @@ A：公开仓库连续 60 天无活动时 GitHub 可能暂停 schedule，手动 
 
 ## 📝 版本历史
 
+- **2026-12-16（USB 串口内建 FTDI）**：`enable_usb_serial` 现在除 CH341 / CP210x / PL2303 外还内建 `CONFIG_USB_SERIAL_FTDI_SIO=y`。原因是开启开关后 `USB_SERIAL` 从官方的 `=m` 变成 `=y`，厂商 `ftdi_sio.ko` 自动加载时会先 `modprobe usbserial`，而 `usbserial` 已内建、加载报 `File exists` 而中止，FTDI 因此不可用；一并内建后不依赖 `vendor_dlkm`。关闭开关时仍保持官方 `USB_SERIAL=m` + `FTDI_SIO=m`。
 - **2026-12-12（Release 正文自带 SHA-256）**：发布步骤现在会在打包完成后计算 `AK3-*.zip`、`modules-zip/*.zip`（LogBox / NTsync-perm / BBR-enable）和 `boot-*.img` 的 SHA-256，写进 Release 正文的 `### SHA-256` 小节（管理器 APK 的校验值原本就有）。刷之前不用再下载文件自己算，直接对着 Release 页面核对即可。
 - **2026-12-12（eBPF 加固开关：实测无效后移除）**：曾新增 `enable_bpf_hardening`（`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`）并跑通验证构建（`tag_suffix=-bpf-test`，[run 48934526109](https://github.com/Dry-Earth/oneplus-sukisu-lineageos24/actions/runs/48934526109)，13m16s，守卫 `7146 official symbols kept, 56 new symbols added`）。刷入 `-full` 后确认它在 Android 上无效：开机的 `netbpfload`（`NetBpfLoad.cpp`，以 root 运行）会主动把 `unprivileged_bpf_disabled` 写回 0，WARNING 与 `spectre_v2: Vulnerable` 照旧——6.4 之后内核只要有人 write 就打印警告，所以那条 WARNING 与 config 默认值无关。该开关已删除（config fragment、workflow 接线、`resolve_build.py` 输出、`crc-test.yml` 矩阵项），构建恢复为完全跟随官方 config；结论与"运行时写 2"的方法保留在「非特权 eBPF 与 Spectre 警告」和 `docs/known-logs.md`。同时修正 `docs/known-logs.md` 的 taint 说明：`taint=4608` 是 `TAINT_OOT_MODULE`(4096) + `TAINT_WARN`(512)，512 正是 `pmic_arb_wait_for_done` 那条 WARN 置上的（旧文档误记为 staging driver）。
 - **2026-12-05（文档：容器 GPU / 良性日志）**：新增 [`docs/droidspaces-gpu.md`](docs/droidspaces-gpu.md)，记录 Droidspaces 容器（Kali / DryKali）的 Mesa 27 + LLVM 19.1 兼容层、kgsl 环境变量、部署/验证/回滚；新增 [`docs/known-logs.md`](docs/known-logs.md)，汇总 `pmic_arb_wait_for_done`、`fsck.f2fs` linker、unprivileged eBPF 三条良性日志的判定与可选加固。

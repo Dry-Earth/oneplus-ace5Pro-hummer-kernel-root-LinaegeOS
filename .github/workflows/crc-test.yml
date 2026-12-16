@@ -317,6 +317,7 @@ jobs:
             grep -q '^CONFIG_NETFILTER_XT_TARGET_HL=y' .config
             grep -q '^CONFIG_NTFS3_FS=y' .config
             grep -q '^CONFIG_USB_SERIAL_CH341=y' .config
+            grep -q '^CONFIG_USB_SERIAL_FTDI_SIO=y' .config
             echo "extras enabled"
           fi
           if [ "${MODE}" = "droidspaces-nftables" ]; then
