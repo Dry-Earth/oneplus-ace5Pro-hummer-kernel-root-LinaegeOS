@@ -114,6 +114,7 @@ def main() -> int:
     parser.add_argument("--build-date", default=os.environ.get("BUILD_DATE", ""))
     parser.add_argument("--device", default=os.environ.get("DEVICE", DEVICE))
     parser.add_argument("--version", default=os.environ.get("LOS_VERSION", LOS_VERSION))
+    parser.add_argument("--manager", default=os.environ.get("MANAGER", "sukisu"))
     parser.add_argument("--susfs", default=os.environ.get("ENABLE_SUSFS", "true"))
     parser.add_argument("--droidspaces", default=os.environ.get("ENABLE_DROIDSPACES", "false"))
     parser.add_argument("--cgroup-limits", default=os.environ.get("ENABLE_CGROUP_LIMITS", "false"))
@@ -130,7 +131,12 @@ def main() -> int:
     device = args.device
     version = args.version
     boot_sha = ""
+    manager = str(args.manager or "sukisu").strip().lower()
+    if manager not in ("sukisu", "fina"):
+        raise SystemExit(f"unsupported manager: {manager} (expected sukisu or fina)")
     susfs = str(args.susfs).strip().lower() in ("1", "true", "yes", "on")
+    if manager == "fina" and not susfs:
+        raise SystemExit("manager=fina requires enable_susfs=true (FinaSU SUSFS Inline build)")
     droidspaces = str(args.droidspaces).strip().lower() in ("1", "true", "yes", "on")
     cgroup_limits = str(args.cgroup_limits).strip().lower() in ("1", "true", "yes", "on")
     ntsync = str(args.ntsync).strip().lower() in ("1", "true", "yes", "on")
@@ -139,7 +145,12 @@ def main() -> int:
     bbr_default = str(args.bbr_default).strip().lower() in ("1", "true", "yes", "on")
     nftables = str(args.nftables).strip().lower() in ("1", "true", "yes", "on")
     nomount = str(args.nomount).strip().lower() in ("1", "true", "yes", "on")
-    variant = "sukisu-susfs" if susfs else "sukisu"
+    if manager == "fina" and not nomount:
+        raise SystemExit("manager=fina requires enable_nomount=true (NoMount is one of the FinaSU built-in capabilities)")
+    if manager == "fina":
+        variant = "finasu-susfs" if susfs else "finasu"
+    else:
+        variant = "sukisu-susfs" if susfs else "sukisu"
 
     if args.boot_img_url:
         # 手动给官方 boot.img 链接：优先用它，并尽量反推出日期 / manifest
@@ -215,6 +226,7 @@ def main() -> int:
     values = {
         "device": device,
         "date": date,
+        "manager": manager,
         "variant": variant,
         "tag": tag,
         "susfs": "true" if susfs else "false",

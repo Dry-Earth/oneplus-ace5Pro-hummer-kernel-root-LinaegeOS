@@ -1,10 +1,10 @@
-name: Build hummer kernel (LineageOS 24 + SukiSU Nova)
+name: Build hummer kernel (LineageOS 24 + SukiSU Nova / FinaSU)
 
 # 全自动构建：
 #   1. 从官方 build-manifest.xml 解析内核 / modules / devicetrees 的精确 commit
 #      （也可以直接给 boot.img 链接，脚本会反推 manifest 和日期）
 #   2. 从同一次构建的官方 boot.img 提取真实 .config（含 BTF）
-#   3. 集成 SukiSU Nova 驱动（可选 SUSFS v2.4.0）
+#   3. 按 manager 输入集成驱动（SukiSU Nova 或 FinaSU built-in）和 SUSFS v2.4.0
 #   4. 用官方 clang r596125 编译 Image，打包 AnyKernel3 + boot.img
 #   5. 发布 Release
 #
@@ -12,8 +12,11 @@ name: Build hummer kernel (LineageOS 24 + SukiSU Nova)
 #   - 手动：填 build_date（如 20261127）/ manifest_url / boot_img_url，留空取最新 24.0 nightly
 #   - 定时：每天检查一次最新 nightly，没有对应 Release 就自动编、自动发
 #
-# 管理器固定为官方 SukiSU-Nova 仓库最新 release 的 arm64-v8a APK；
-# 内核里的签名校验（0x35c / 947ae944...）跟官方 APK 一致。
+# 管理器：
+#   - sukisu（默认）：官方 SukiSU-Nova 仓库最新 release 的 arm64-v8a APK，
+#     内核签名校验（0x35c / 947ae944...）跟官方 APK 一致。
+#   - fina：FinaSU v2.0.6 built-in（SUSFS Inline 后端）+ 全部内置内核能力，
+#     官方 APK 签名校验（0x2cc / 2d89b50a...）跟 FinaSU 官方 APK 一致。
 #
 # 注意：内核 commit 必须和手机当前 ROM 的 nightly 对应。先 OTA 到同一版本再刷内核。
 
@@ -32,8 +35,15 @@ on:
         description: "可选：官方 boot.img 完整链接（优先于上面两项，用它的配置）"
         required: false
         default: ""
+      manager:
+        description: "管理器/驱动：sukisu = SukiSU Nova（默认）；fina = FinaSU built-in + 全部内置能力（SUSFS Inline）"
+        type: choice
+        options:
+          - sukisu
+          - fina
+        default: sukisu
       enable_susfs:
-        description: "集成 SUSFS v2.4.0（关闭则用官方 main 驱动）"
+        description: "集成 SUSFS v2.4.0（关闭则用 SukiSU 官方 main 驱动；fina 必须为 true）"
         type: boolean
         default: true
       sukisu_ref:
@@ -118,6 +128,15 @@ env:
   # SukiSU Nova 官方仓库
   SUKISU_REPO: SukiSU-Nova/SukiSU-Nova
   SUKISU_REPO_URL: https://github.com/SukiSU-Nova/SukiSU-Nova
+  # FinaSU 官方仓库（固定 release；APK 签名证书 DER 0x2cc / 2d89b50a...）
+  FINASU_REPO: LyraVoid/FinaSU
+  FINASU_REPO_URL: https://github.com/LyraVoid/FinaSU.git
+  FINASU_TAG: v2.0.6
+  FINASU_COMMIT: 2021267c6a532ebe46354cfeb6211baf15919d13
+  FINASU_APK_URL: https://github.com/LyraVoid/FinaSU/releases/download/v2.0.6/FinaSU_v2.0.6_33434-release.apk
+  FINASU_APK_SHA256: 7bdb0440d9b8cb01b915adc225c6eee0cf3f6d14545f090ac804bd2b4a2c8dad
+  FINASU_EXPECTED_SIZE: "0x2cc"
+  FINASU_EXPECTED_HASH: 2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
 
 jobs:
   resolve:
@@ -128,6 +147,7 @@ jobs:
       skip: ${{ steps.check.outputs.skip }}
       device: ${{ steps.meta.outputs.device }}
       date: ${{ steps.meta.outputs.date }}
+      manager: ${{ steps.meta.outputs.manager }}
       tag: ${{ steps.meta.outputs.tag }}
       variant: ${{ steps.meta.outputs.variant }}
       manifest_url: ${{ steps.meta.outputs.manifest_url }}
@@ -147,10 +167,12 @@ jobs:
       nomount: ${{ steps.meta.outputs.nomount }}
       tag_suffix: ${{ steps.meta.outputs.tag_suffix }}
       clang_sha: ${{ steps.meta.outputs.clang_sha }}
-      sukisu_ref: ${{ steps.sukisu.outputs.driver_ref }}
-      sukisu_tag: ${{ steps.sukisu.outputs.tag }}
-      sukisu_apk_url: ${{ steps.sukisu.outputs.apk_url }}
-      sukisu_apk_sha256: ${{ steps.sukisu.outputs.apk_sha256 }}
+      manager_ref: ${{ steps.manager.outputs.driver_ref }}
+      manager_tag: ${{ steps.manager.outputs.tag }}
+      manager_apk_name: ${{ steps.manager.outputs.apk_name }}
+      manager_apk_url: ${{ steps.manager.outputs.apk_url }}
+      manager_apk_sha256: ${{ steps.manager.outputs.apk_sha256 }}
+      manager_commit: ${{ steps.manager.outputs.driver_commit }}
     steps:
       - name: Checkout build repo
         uses: actions/checkout@v5
@@ -163,6 +185,7 @@ jobs:
           MANIFEST_URL: ${{ inputs.manifest_url }}
           BOOT_IMG_URL: ${{ inputs.boot_img_url }}
           BUILD_DATE: ${{ inputs.build_date }}
+          MANAGER: ${{ inputs.manager || 'sukisu' }}
           ENABLE_SUSFS: ${{ inputs.enable_susfs }}
           ENABLE_DROIDSPACES: ${{ inputs.enable_droidspaces }}
           ENABLE_CGROUP_LIMITS: ${{ inputs.enable_cgroup_limits }}
@@ -225,18 +248,40 @@ jobs:
             echo "::error::enable_cgroup_limits is experimental; set tag_suffix (e.g. -cgroup-kabi-test)"
             exit 1
           fi
-          export ENABLE_SUSFS ENABLE_DROIDSPACES ENABLE_CGROUP_LIMITS ENABLE_NTSYNC ENABLE_EXTRAS ENABLE_USB_SERIAL ENABLE_BBR_DEFAULT ENABLE_NFTABLES ENABLE_NOMOUNT TAG_SUFFIX
+          export MANAGER ENABLE_SUSFS ENABLE_DROIDSPACES ENABLE_CGROUP_LIMITS ENABLE_NTSYNC ENABLE_EXTRAS ENABLE_USB_SERIAL ENABLE_BBR_DEFAULT ENABLE_NFTABLES ENABLE_NOMOUNT TAG_SUFFIX
           python3 scripts/resolve_build.py
 
-      - name: Resolve latest official SukiSU Nova release
-        id: sukisu
+      - name: Resolve manager package (SukiSU Nova / FinaSU)
+        id: manager
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MANAGER: ${{ steps.meta.outputs.manager }}
           SUKISU_REPO: ${{ env.SUKISU_REPO }}
           SUKISU_REF_INPUT: ${{ inputs.sukisu_ref }}
           ENABLE_SUSFS: ${{ steps.meta.outputs.susfs }}
+          FINASU_REPO: ${{ env.FINASU_REPO }}
+          FINASU_TAG: ${{ env.FINASU_TAG }}
+          FINASU_COMMIT: ${{ env.FINASU_COMMIT }}
+          FINASU_APK_URL: ${{ env.FINASU_APK_URL }}
+          FINASU_APK_SHA256: ${{ env.FINASU_APK_SHA256 }}
         run: |
           set -euo pipefail
+          if [ "${MANAGER}" = "fina" ]; then
+            test -n "${FINASU_TAG}" && test -n "${FINASU_COMMIT}" \
+              && test -n "${FINASU_APK_URL}" && test -n "${FINASU_APK_SHA256}" \
+              || { echo "::error::FinaSU pin is incomplete"; exit 1; }
+            {
+              echo "tag=${FINASU_TAG}"
+              echo "apk_name=FinaSU-manager.apk"
+              echo "apk_url=${FINASU_APK_URL}"
+              echo "apk_sha256=${FINASU_APK_SHA256}"
+              echo "driver_ref=${FINASU_TAG}"
+              echo "driver_commit=${FINASU_COMMIT}"
+              echo "repo=${FINASU_REPO}"
+            } | tee -a "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
           ref="${SUKISU_REF_INPUT:-latest}"
 
           release_json=$(gh api "repos/${SUKISU_REPO}/releases/latest")
@@ -262,10 +307,12 @@ jobs:
 
           {
             echo "tag=${tag}"
-            echo "apk_name=${apk_name}"
+            echo "apk_name=SukiSU-Nova-manager.apk"
             echo "apk_url=${apk_url}"
             echo "apk_sha256=${apk_sha}"
             echo "driver_ref=${driver_ref}"
+            echo "driver_commit="
+            echo "repo=${SUKISU_REPO}"
           } | tee -a "${GITHUB_OUTPUT}"
 
       - name: Skip when this build already has a release
@@ -275,8 +322,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.meta.outputs.tag }}
           FORCE: ${{ inputs.force }}
-          SUKISU_TAG_CURRENT: ${{ steps.sukisu.outputs.tag }}
-          SUKISU_SHA_CURRENT: ${{ steps.sukisu.outputs.apk_sha256 }}
+          MANAGER: ${{ steps.meta.outputs.manager }}
+          MANAGER_TAG_CURRENT: ${{ steps.manager.outputs.tag }}
+          MANAGER_SHA_CURRENT: ${{ steps.manager.outputs.apk_sha256 }}
         run: |
           set -euo pipefail
           if [ "${FORCE}" = "true" ]; then
@@ -291,17 +339,24 @@ jobs:
           fi
 
           # 同 tag 的 Release 已存在时，只有管理器版本完全没变才跳过。
-          # 这样 SukiSU Nova 发了新 release（同一天 ROM）也会重新构建。
+          # 这样 SukiSU Nova / FinaSU 发了新 release（同一天 ROM）也会重新构建。
+          old_manager=""
           old_tag=""
           old_sha=""
           rm -rf /tmp/old-release-info
           if gh release download "${TAG}" --pattern build-info.txt --dir /tmp/old-release-info --clobber >/dev/null 2>&1; then
-            old_tag=$(awk -F': ' '/^sukisu_release:/{print $2; exit}' /tmp/old-release-info/build-info.txt)
-            old_sha=$(awk -F': ' '/^manager_apk_sha256:/{print $2; exit}' /tmp/old-release-info/build-info.txt)
+            old_manager=$(awk -F': ' '/^manager:/{print $2; exit}' /tmp/old-release-info/build-info.txt || true)
+            old_tag=$(awk -F': ' '/^manager_release:/{print $2; exit}' /tmp/old-release-info/build-info.txt || true)
+            if [ -z "${old_tag}" ]; then
+              old_tag=$(awk -F': ' '/^sukisu_release:/{print $2; exit}' /tmp/old-release-info/build-info.txt || true)
+            fi
+            old_sha=$(awk -F': ' '/^manager_apk_sha256:/{print $2; exit}' /tmp/old-release-info/build-info.txt || true)
           fi
-          echo "existing manager: ${old_tag:-unknown} ${old_sha:-unknown}"
-          echo "current  manager: ${SUKISU_TAG_CURRENT} ${SUKISU_SHA_CURRENT}"
-          if [ "${old_tag}" = "${SUKISU_TAG_CURRENT}" ] && [ "${old_sha}" = "${SUKISU_SHA_CURRENT}" ]; then
+          echo "existing manager: ${old_manager:-sukisu} ${old_tag:-unknown} ${old_sha:-unknown}"
+          echo "current  manager: ${MANAGER} ${MANAGER_TAG_CURRENT} ${MANAGER_SHA_CURRENT}"
+          if [ "${old_manager:-sukisu}" = "${MANAGER}" ] \
+             && [ "${old_tag}" = "${MANAGER_TAG_CURRENT}" ] \
+             && [ "${old_sha}" = "${MANAGER_SHA_CURRENT}" ]; then
             echo "Release ${TAG} already up to date (manager unchanged)."
             echo "skip=true" >> "${GITHUB_OUTPUT}"
           else
@@ -318,6 +373,7 @@ jobs:
     env:
       DEVICE: ${{ needs.resolve.outputs.device }}
       BUILD_DATE: ${{ needs.resolve.outputs.date }}
+      MANAGER: ${{ needs.resolve.outputs.manager }}
       VARIANT: ${{ needs.resolve.outputs.variant }}
       MANIFEST_URL: ${{ needs.resolve.outputs.manifest_url }}
       BOOT_URL: ${{ needs.resolve.outputs.boot_url }}
@@ -336,10 +392,12 @@ jobs:
       ENABLE_NFTABLES: ${{ needs.resolve.outputs.nftables }}
       ENABLE_NOMOUNT: ${{ needs.resolve.outputs.nomount }}
       TAG_SUFFIX: ${{ needs.resolve.outputs.tag_suffix }}
-      SUKISU_REF: ${{ needs.resolve.outputs.sukisu_ref }}
-      SUKISU_TAG: ${{ needs.resolve.outputs.sukisu_tag }}
-      SUKISU_APK_URL: ${{ needs.resolve.outputs.sukisu_apk_url }}
-      SUKISU_APK_SHA256: ${{ needs.resolve.outputs.sukisu_apk_sha256 }}
+      MANAGER_REF: ${{ needs.resolve.outputs.manager_ref }}
+      MANAGER_TAG: ${{ needs.resolve.outputs.manager_tag }}
+      MANAGER_APK_NAME: ${{ needs.resolve.outputs.manager_apk_name }}
+      MANAGER_APK_URL: ${{ needs.resolve.outputs.manager_apk_url }}
+      MANAGER_APK_SHA256: ${{ needs.resolve.outputs.manager_apk_sha256 }}
+      MANAGER_COMMIT: ${{ needs.resolve.outputs.manager_commit }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || 'b41077f9aac029bc1f80df1257496a81ae3e572f' }}
       NOMOUNT_COMMIT: dcd77d03e9912f397a586d7da81694d1628f170e
     steps:
@@ -402,19 +460,44 @@ jobs:
           test -L ws/common/drivers/base/kernelFwUpdate
 
       - name: Integrate SukiSU Nova driver
+        if: ${{ needs.resolve.outputs.manager != 'fina' }}
         run: |
           set -euxo pipefail
-          git clone --depth 1 --branch "${SUKISU_REF}" \
+          git clone --depth 1 --branch "${MANAGER_REF}" \
             "${SUKISU_REPO_URL}.git" ws/common/KernelSU
           sukisu_commit=$(git -C ws/common/KernelSU rev-parse HEAD)
           echo "SUKISU_COMMIT=${sukisu_commit}" >> "${GITHUB_ENV}"
-          echo "SukiSU ${SUKISU_REF} @ ${sukisu_commit}"
+          echo "SukiSU ${MANAGER_REF} @ ${sukisu_commit}"
           cd ws/common
           ln -sf ../KernelSU/kernel drivers/kernelsu
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           test -L drivers/kernelsu
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
+
+      - name: Integrate FinaSU driver (built-in)
+        if: ${{ needs.resolve.outputs.manager == 'fina' }}
+        run: |
+          set -euxo pipefail
+          git init -q FinaSU
+          git -C FinaSU remote add origin "${FINASU_REPO_URL}"
+          if ! git -C FinaSU fetch -q --depth 1 --no-tags origin "${MANAGER_COMMIT}"; then
+            git -C FinaSU fetch -q --no-tags --depth 200 origin "${MANAGER_TAG}"
+          fi
+          git -C FinaSU checkout -q "${MANAGER_COMMIT}"
+          git -C FinaSU fetch -q --depth 1 origin "refs/tags/${MANAGER_TAG}:refs/tags/${MANAGER_TAG}" || true
+          git -C FinaSU fetch -q --unshallow || true
+          test "$(git -C FinaSU rev-parse HEAD)" = "${MANAGER_COMMIT}"
+          test -f FinaSU/kernel/Kbuild
+          test -f FinaSU/kernel/tools/check_susfs_inline.sh
+          grep -q 'config KSU_HOOK_SUSFS_INLINE' FinaSU/kernel/Kconfig
+          echo "FinaSU ${MANAGER_TAG} @ ${MANAGER_COMMIT}"
+          cd ws/common
+          sh "${GITHUB_WORKSPACE}/FinaSU/kernel/setup.sh" --dir "${GITHUB_WORKSPACE}/FinaSU"
+          test -L drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
+          echo "FinaSU built-in driver integrated"
 
       - name: Apply SUSFS v2.4.0
         if: ${{ needs.resolve.outputs.susfs == 'true' }}
@@ -435,6 +518,11 @@ jobs:
           patch -p1 --forward < ../susfs/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch
           test -e fs/susfs.c
           grep -m1 'SUSFS_VERSION' include/linux/susfs.h
+          if [ "${MANAGER}" = "fina" ]; then
+            # FinaSU v2.0.6 需要 SUSFS v2.4.0 的注册入口（Kbuild 据此编译注册调用）
+            grep -q 'susfs_add_sus_type' fs/susfs.c
+            grep -q 'susfs_add_sus_avd_allowed_by_type' fs/susfs.c
+          fi
 
       - name: Apply Droidspaces SYSVIPC kABI patch
         if: ${{ needs.resolve.outputs.droidspaces == 'true' }}
@@ -781,7 +869,7 @@ jobs:
       - name: Prepare kernel config (stock + fragments)
         id: config
         env:
-          FRAGMENT: ${{ needs.resolve.outputs.susfs == 'true' && 'config/hummer_sukisu_susfs.config' || 'config/hummer_sukisu.config' }}
+          FRAGMENT: ${{ needs.resolve.outputs.manager == 'fina' && 'config/hummer_finasu.config' || (needs.resolve.outputs.susfs == 'true' && 'config/hummer_sukisu_susfs.config' || 'config/hummer_sukisu.config') }}
           ENABLE_DROIDSPACES: ${{ needs.resolve.outputs.droidspaces }}
           ENABLE_CGROUP_LIMITS: ${{ needs.resolve.outputs.cgroup_limits }}
           ENABLE_NTSYNC: ${{ needs.resolve.outputs.ntsync }}
@@ -845,7 +933,18 @@ jobs:
           opts="CONFIG_KSU CONFIG_KPROBES CONFIG_EXT4_FS CONFIG_KALLSYMS_ALL \
             CONFIG_OVERLAY_FS CONFIG_TMPFS_XATTR \
             CONFIG_DEBUG_INFO_BTF CONFIG_DEBUG_INFO_BTF_MODULES"
-          if [ "${ENABLE_SUSFS}" = "true" ]; then
+          if [ "${MANAGER}" = "fina" ]; then
+            # FinaSU built-in（SUSFS Inline 后端）+ 全部内置能力
+            opts="${opts} CONFIG_KSU_HOOK_SUSFS_INLINE CONFIG_KSU_DYNAMIC_MANAGER \
+              CONFIG_HEADERS_INSTALL CONFIG_THREAD_INFO_IN_TASK \
+              CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH \
+              CONFIG_KSU_SUSFS_SUS_MOUNT CONFIG_KSU_SUSFS_SUS_KSTAT \
+              CONFIG_KSU_SUSFS_SPOOF_UNAME CONFIG_KSU_SUSFS_ENABLE_LOG \
+              CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              CONFIG_KSU_SUSFS_OPEN_REDIRECT CONFIG_KSU_SUSFS_SUS_MAP \
+              CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER"
+          elif [ "${ENABLE_SUSFS}" = "true" ]; then
             opts="${opts} CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_INLINE_HOOK \
               CONFIG_KSU_ENABLE_FULL_UID_CHECKS \
               CONFIG_KSU_SUSFS_SUS_PATH CONFIG_KSU_SUSFS_SUS_MOUNT \
@@ -892,6 +991,21 @@ jobs:
               exit 1
             }
           done
+          if [ "${MANAGER}" = "fina" ]; then
+            for opt in CONFIG_KSU_HOOK_TRACEPOINT CONFIG_KSU_DEBUG \
+              CONFIG_KSU_DISABLE_MANAGER CONFIG_KSU_DISABLE_POLICY; do
+              grep -q "^# ${opt} is not set$" .config || {
+                echo "::error::${opt} must stay disabled for FinaSU built-in"
+                exit 1
+              }
+            done
+            test -f "${GITHUB_WORKSPACE}/FinaSU/kernel/Kbuild"
+            test -f "${GITHUB_WORKSPACE}/FinaSU/kernel/tools/check_susfs_inline.sh"
+            test "$(git -C "${GITHUB_WORKSPACE}/FinaSU" rev-parse HEAD)" = "${MANAGER_COMMIT}"
+            grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
+            grep -q 'ksu_handle_setresuid' kernel/sys.c
+            echo "FinaSU built-in source and options verified"
+          fi
           if [ "${ENABLE_DROIDSPACES}" = "true" ]; then
             grep -q 'ANDROID_KABI_USE(6, struct sysv_sem sysvsem)' include/linux/sched.h
             if [ "${ENABLE_CGROUP_LIMITS}" = "true" ]; then
@@ -1073,10 +1187,10 @@ jobs:
           set -euxo pipefail
           export PATH="${GITHUB_WORKSPACE}/clang-stock/bin:${PATH}"
           cd ws/common
-          if [ ! -d usr/include ]; then
+          if [ ! -f usr/include/linux/unistd.h ]; then
             make ARCH=arm64 LLVM=1 headers_install
           fi
-          test -d usr/include
+          test -f usr/include/linux/unistd.h
           echo "usr/include ready"
 
       - name: Build kernel Image
@@ -1084,10 +1198,21 @@ jobs:
           set -euxo pipefail
           export PATH="${GITHUB_WORKSPACE}/clang-stock/bin:${PATH}"
           cd ws/common
+          extra_args=()
+          if [ "${MANAGER}" = "fina" ]; then
+            # FinaSU 内置驱动：要求目标 UAPI 头存在（preinit runner），并校验管理器签名
+            test -f usr/include/linux/unistd.h
+            extra_args+=(
+              KSU_REQUIRE_PREINIT=1
+              KSU_EXPECTED_SIZE="${FINASU_EXPECTED_SIZE}"
+              KSU_EXPECTED_HASH="${FINASU_EXPECTED_HASH}"
+            )
+          fi
           make ARCH=arm64 LLVM=1 -j"$(nproc)" Image \
             KERNELRELEASE="${KERNEL_RELEASE}" \
             KBUILD_BUILD_USER=nobody \
-            KBUILD_BUILD_HOST=android-build
+            KBUILD_BUILD_HOST=android-build \
+            "${extra_args[@]}"
           ls -lh arch/arm64/boot/Image
           strings arch/arm64/boot/Image | grep -m1 "Linux version"
           strings arch/arm64/boot/Image | grep -q "Linux version ${KERNEL_RELEASE} "
@@ -1140,19 +1265,27 @@ jobs:
           unzip -l modules-zip/BBR-enable.zip
           unzip -l modules-zip/LogBox.zip
 
-      - name: Download official SukiSU Nova manager APK
+      - name: Download official manager APK (SukiSU Nova / FinaSU)
         run: |
           set -euxo pipefail
-          curl -fL --retry 3 --retry-all-errors -o "SukiSU-Nova-manager.apk" "${SUKISU_APK_URL}"
-          if [ -n "${SUKISU_APK_SHA256}" ]; then
-            echo "${SUKISU_APK_SHA256}  SukiSU-Nova-manager.apk" | sha256sum -c -
+          test -n "${MANAGER_APK_NAME}" && test -n "${MANAGER_APK_URL}"
+          curl -fL --retry 3 --retry-all-errors -o "${MANAGER_APK_NAME}" "${MANAGER_APK_URL}"
+          if [ -n "${MANAGER_APK_SHA256}" ]; then
+            echo "${MANAGER_APK_SHA256}  ${MANAGER_APK_NAME}" | sha256sum -c -
           fi
-          ls -lh "SukiSU-Nova-manager.apk"
+          ls -lh "${MANAGER_APK_NAME}"
 
       - name: Write build info
         run: |
           set -euxo pipefail
           cp ws/common/.config kernel.config
+          if [ "${MANAGER}" = "fina" ]; then
+            manager_repo="https://github.com/${FINASU_REPO}"
+            manager_commit="${MANAGER_COMMIT}"
+          else
+            manager_repo="https://github.com/${SUKISU_REPO}"
+            manager_commit="${SUKISU_COMMIT}"
+          fi
           {
             echo "device: ${DEVICE}"
             echo "lineage_build: ${BUILD_DATE}"
@@ -1164,10 +1297,21 @@ jobs:
             echo "kernel_sha: ${KERNEL_SHA}"
             echo "modules_sha: ${MODULES_SHA}"
             echo "devicetrees_sha: ${DEVICETREES_SHA}"
-            echo "sukisu_repo: https://github.com/${SUKISU_REPO}"
-            echo "sukisu_release: ${SUKISU_TAG}"
-            echo "sukisu_driver_ref: ${SUKISU_REF}"
-            echo "sukisu_commit: ${SUKISU_COMMIT}"
+            echo "manager: ${MANAGER}"
+            echo "manager_repo: ${manager_repo}"
+            echo "manager_release: ${MANAGER_TAG}"
+            echo "manager_driver_ref: ${MANAGER_REF}"
+            echo "manager_commit: ${manager_commit}"
+            if [ "${MANAGER}" = "fina" ]; then
+              echo "finasu_repo: ${manager_repo}"
+              echo "finasu_release: ${MANAGER_TAG}"
+              echo "finasu_commit: ${manager_commit}"
+            else
+              echo "sukisu_repo: ${manager_repo}"
+              echo "sukisu_release: ${MANAGER_TAG}"
+              echo "sukisu_driver_ref: ${MANAGER_REF}"
+              echo "sukisu_commit: ${manager_commit}"
+            fi
             echo "susfs_enabled: ${ENABLE_SUSFS}"
             echo "susfs_commit: ${SUSFS_COMMIT}"
             echo "droidspaces_enabled: ${ENABLE_DROIDSPACES}"
@@ -1182,8 +1326,8 @@ jobs:
             echo "nomount_mode: built-in"
             echo "nomount_commit: ${NOMOUNT_COMMIT}"
             echo "toolchain: ${CLANG_REV}"
-            echo "manager_apk: SukiSU-Nova-manager.apk"
-            echo "manager_apk_sha256: ${SUKISU_APK_SHA256}"
+            echo "manager_apk: ${MANAGER_APK_NAME}"
+            echo "manager_apk_sha256: ${MANAGER_APK_SHA256}"
             echo "ak3_commit: ${AK3_COMMIT}"
           } | tee build-info.txt
 
@@ -1197,7 +1341,7 @@ jobs:
             AK3-*.zip
             modules-zip/*.zip
             boot-*.img
-            SukiSU-Nova-manager.apk
+            ${{ needs.resolve.outputs.manager_apk_name }}
             build-info.txt
             kernel.config
             bootwork/stock.config
@@ -1209,10 +1353,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ "${ENABLE_SUSFS}" = "true" ]; then
+          if [ "${MANAGER}" = "fina" ]; then
+            title="LineageOS 24.0 ${BUILD_DATE} · hummer · FinaSU (built-in，全能力) + SUSFS"
+            manager_line="FinaSU: ${MANAGER_TAG}（built-in 内置驱动 @ ${MANAGER_COMMIT}，全部内置能力 + SUSFS Inline）"
+            manager_src="https://github.com/${FINASU_REPO}/commit/${MANAGER_COMMIT}"
+          elif [ "${ENABLE_SUSFS}" = "true" ]; then
             title="LineageOS 24.0 ${BUILD_DATE} · hummer · SukiSU Nova + SUSFS"
+            manager_line="SukiSU Nova: ${MANAGER_TAG}（驱动 ${MANAGER_REF} @ ${SUKISU_COMMIT}）"
+            manager_src="https://github.com/${SUKISU_REPO}/tree/${MANAGER_REF}"
           else
             title="LineageOS 24.0 ${BUILD_DATE} · hummer · SukiSU Nova"
+            manager_line="SukiSU Nova: ${MANAGER_TAG}（驱动 ${MANAGER_REF} @ ${SUKISU_COMMIT}）"
+            manager_src="https://github.com/${SUKISU_REPO}/tree/${MANAGER_REF}"
           fi
           if [ "${ENABLE_DROIDSPACES}" = "true" ]; then
             title="${title} + Droidspaces"
@@ -1256,7 +1408,7 @@ jobs:
           - 内核 commit: ${KERNEL_SHA}
           - modules commit: ${MODULES_SHA}
           - devicetrees commit: ${DEVICETREES_SHA}
-          - SukiSU Nova: ${SUKISU_TAG}（驱动 ${SUKISU_REF} @ ${SUKISU_COMMIT}）
+          - ${manager_line}
           - SUSFS: $( [ "${ENABLE_SUSFS}" = "true" ] && echo "v2.4.0 (${SUSFS_COMMIT})" || echo "未启用" )
           - 容器支持: $( [ "${ENABLE_DROIDSPACES}" = "true" ] && echo "Droidspaces（SYSVIPC kABI 补丁 + namespace/netfilter 配置）" || echo "未启用" )
           - cgroup 限制: $( [ "${ENABLE_CGROUP_LIMITS}" = "true" ] && echo "已启用 CFS_BANDWIDTH / CGROUP_PIDS（实验，含 cgroup-limits kABI 补丁；请先做真机回归）" || echo "未启用" )
@@ -1269,14 +1421,14 @@ jobs:
           - 辅助模块: NTsync-perm.zip（/dev/ntsync 权限）、BBR-enable.zip（运行时切换 BBR）、LogBox.zip（日志查看/导出/清理）
           - CVE-2026-43499: 6.6.144 上游已包含修复
           - 工具链: ${CLANG_REV}
-          - 管理器: SukiSU-Nova-manager.apk (${SUKISU_APK_SHA256})
+          - 管理器: ${MANAGER_APK_NAME} (${MANAGER_APK_SHA256})
 
           ### 源码
 
           - kernel: https://github.com/LineageOS/android_kernel_oneplus_sm8750/commit/${KERNEL_SHA}
           - modules: https://github.com/LineageOS/android_kernel_oneplus_sm8750-modules/commit/${MODULES_SHA}
           - devicetrees: https://github.com/LineageOS/android_kernel_oneplus_sm8750-devicetrees/commit/${DEVICETREES_SHA}
-          - SukiSU Nova: https://github.com/SukiSU-Nova/SukiSU-Nova/tree/${SUKISU_REF}
+          - 管理器: ${manager_src}
           - SUSFS: https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_COMMIT}
           - NoMount: https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT}
           - 第三方组件与许可证: https://github.com/${GH_REPO}/blob/main/THIRD_PARTY_NOTICES.md
@@ -1285,14 +1437,14 @@ jobs:
 
           - AK3 zip: Kernel Flasher / ReKernelFlasher / 三方 Recovery
           - boot.img: fastboot flash boot boot-${BUILD_DATE}-${VARIANT}.img
-          - 管理器: 安装 SukiSU-Nova-manager.apk（必须用这个，签名和内核校验值配套）
+          - 管理器: 安装 ${MANAGER_APK_NAME}（必须用这个，签名和内核校验值配套）
           - 首次刷入如果 AVB 报错，补一次：
             fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
 
           ### SHA-256
 
           ${sha_block}
-          - \`SukiSU-Nova-manager.apk\`: \`${SUKISU_APK_SHA256}\`
+          - \`${MANAGER_APK_NAME}\`: \`${MANAGER_APK_SHA256}\`
 
           ### 注意
 
@@ -1307,21 +1459,21 @@ jobs:
               AK3-*.zip \
               modules-zip/*.zip \
               boot-*.img \
-              SukiSU-Nova-manager.apk \
+              "${MANAGER_APK_NAME}" \
               build-info.txt \
               kernel.config \
               bootwork/stock.config \
               --clobber
             gh release edit "${TAG}" --title "${title}" --notes-file release-notes.md
             case "${TAG_SUFFIX:-}" in
-              "") gh release edit "${TAG}" --latest ;;
+              "") if [ "${MANAGER}" = "fina" ]; then gh release edit "${TAG}" --latest=false; else gh release edit "${TAG}" --latest; fi ;;
               *-test) gh release edit "${TAG}" --prerelease ;;
               *) gh release edit "${TAG}" --latest=false ;;
             esac
           else
             create_flags=(--title "${title}" --notes-file release-notes.md)
             case "${TAG_SUFFIX:-}" in
-              "") create_flags+=(--latest) ;;
+              "") if [ "${MANAGER}" = "fina" ]; then create_flags+=(--latest=false); else create_flags+=(--latest); fi ;;
               *-test) create_flags+=(--prerelease) ;;
               *) create_flags+=(--latest=false) ;;
             esac
@@ -1329,7 +1481,7 @@ jobs:
               AK3-*.zip \
               modules-zip/*.zip \
               boot-*.img \
-              SukiSU-Nova-manager.apk \
+              "${MANAGER_APK_NAME}" \
               build-info.txt \
               kernel.config \
               bootwork/stock.config

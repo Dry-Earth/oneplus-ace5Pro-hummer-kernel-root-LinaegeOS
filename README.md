@@ -4,7 +4,7 @@
 [![License: GPL-2.0](https://img.shields.io/badge/License-GPL%202.0-blue.svg)](https://opensource.org/licenses/GPL-2.0)
 [![Android](https://img.shields.io/badge/Android-17-green.svg)](https://www.android.com/)
 
-面向 OnePlus Ace 5 Pro（hummer / PKR110）的自定义内核，基于 LineageOS 24.0 官方内核树构建，Root 方案为官方 **SukiSU Nova**，可选叠加 **SUSFS v2.4.0**。
+面向 OnePlus Ace 5 Pro（hummer / PKR110）的自定义内核，基于 LineageOS 24.0 官方内核树构建，Root 方案为官方 **SukiSU Nova**（默认）或 **FinaSU built-in**（`manager=fina`），可选叠加 **SUSFS v2.4.0**。
 
 > [!IMPORTANT]
 > **本内核仅适用于 LineageOS 24.0（Android 17）。** crDroid、ColorOS 等其他系统请勿刷入——底包与 LineageOS 严格对齐。
@@ -34,6 +34,7 @@
 - **LineageOS 官方底包**：由官方 `build-manifest.xml` 锁定内核 / modules / devicetrees 的精确 commit，与手机当前 nightly 严格对齐；也可以直接填官方 `boot.img` 链接。
 - **页大小跟随官方**：直接沿用官方 `boot.img` 里的 `CONFIG_ARM64_4K_PAGES=y`（4KB 页 + 3 级页表），不自行更改，确保与 `vendor_dlkm` 原厂模块的 ABI 一致。
 - **Root 方案（SukiSU Nova）**：直接编译官方 [SukiSU-Nova/SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) 驱动；管理器固定使用官方最新 release 的 `arm64-v8a` APK（签名证书 `0x35c / 947ae944...`），内核与管理器天然配套。
+- **FinaSU 选项（`manager=fina`）**：编译官方 [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) `v2.0.6` 内置驱动（SUSFS Inline 后端），开启全部内置内核能力与全部 SUSFS 子项 + NoMount；管理器固定使用官方 `FinaSU_v2.0.6_33434-release.apk`（签名证书 `0x2cc / 2d89b50a...`），内核与管理器签名校验值配套。
 - **隐蔽增强（SUSFS，可选）**：开关控制。开启时使用官方 `builtin-new` 驱动 + SUSFS v2.4.0 Inline 钩子；关闭时用官方 release 驱动，不引入任何 SUSFS 代码。
 - **规范的内核标识**：版本串格式与官方构建一致（如 `6.6.144-4k-g01ee97578159`，`nobody@android-build`），每次构建按 manifest 的 kernel commit 自动生成。
 - **真机验证**：`6.6.144-4k-g01ee97578159`（20261127）已实测 root、模块 WebUI、SUSFS v2.4.0、重启持久性全部正常。
@@ -49,9 +50,9 @@
 | **目标架构** | `aarch64` / `arm64` |
 | **Page Size** | 4 KB（`CONFIG_ARM64_4K_PAGES=y`，`CONFIG_PGTABLE_LEVELS=3`，沿用官方 `boot.img` 配置） |
 | **工具链** | AOSP clang，**版本自动跟随官方**：manifest 里 `platform/prebuilts/clang/host/linux-x86` 的 commit + 官方 `boot.img` 内核 banner 的 `based on rXXXXX`（当前为 r596125 / clang 22.0.2） |
-| **Root 驱动** | SukiSU Nova 官方仓库（SUSFS 关：release tag；SUSFS 开：`builtin-new`） |
+| **Root 驱动** | 默认 SukiSU Nova 官方仓库（SUSFS 关：release tag；SUSFS 开：`builtin-new`）；`manager=fina` 时为 FinaSU `v2.0.6` built-in（`2021267c…`，SUSFS Inline，全部内置能力） |
 | **SUSFS** | v2.4.0（可选，`gki-android15-6.6` @ `b41077f9`） |
-| **管理器** | 官方最新 release 的 `arm64-v8a` APK（构建时解析 + `digest` 校验） |
+| **管理器** | 默认：SukiSU Nova 官方最新 release 的 `arm64-v8a` APK（构建时解析 + `digest` 校验）；`manager=fina`：官方 `FinaSU_v2.0.6_33434-release.apk`（固定 SHA-256 校验） |
 | **打包** | magiskboot 重打包 boot.img + AnyKernel3 zip |
 
 ---
@@ -95,14 +96,14 @@
 
 ## 🤖 工作流使用指南
 
-仓库里只有配置和 workflow；内核源码在构建时按官方 `build-manifest.xml` 现拉。主工作流只有一条：**`.github/workflows/build.yml`**（`Build hummer kernel (LineageOS 24 + SukiSU Nova)`）。
+仓库里只有配置和 workflow；内核源码在构建时按官方 `build-manifest.xml` 现拉。主工作流只有一条：**`.github/workflows/build.yml`**（`Build hummer kernel (LineageOS 24 + SukiSU Nova / FinaSU)`）。
 
 ### 触发方式
 
 | 方式 | 说明 |
 | --- | --- |
 | **定时** | 每天 `10:00 UTC`（北京 `18:00`）默认版、`11:00 UTC`（`19:00`）cgroup 版、`12:00 UTC`（`20:00`）全开版；ROM 或管理器有更新就自动编、自动发 Release |
-| **手动** | Actions → `Build hummer kernel (LineageOS 24 + SukiSU Nova)` → Run workflow |
+| **手动** | Actions → `Build hummer kernel (LineageOS 24 + SukiSU Nova / FinaSU)` → Run workflow |
 
 ### 手动输入
 
@@ -111,6 +112,7 @@
 | `build_date` | 空 | 例如 `20261127`；留空 = 最新 24.0 nightly |
 | `manifest_url` | 空 | 直接贴 `.../full/hummer/20261127/build-manifest.xml`，优先于 `build_date` |
 | `boot_img_url` | 空 | 直接贴官方 `.../boot.img`，优先于上面两项；会自动反推 manifest 和日期 |
+| `manager` | `sukisu` | 管理器/驱动：`sukisu` = SukiSU Nova（默认）；`fina` = FinaSU built-in + 全部内置能力（SUSFS Inline）。`fina` 必须 `enable_susfs=true` 且 `enable_nomount=true` |
 | `enable_susfs` | `true` | 是否集成 SUSFS v2.4.0 |
 | `sukisu_ref` | `latest` | SukiSU 分支/标签；`latest` 跟随官方最新 release。开启 SUSFS 时强制用 `builtin-new` |
 | `susfs_commit` | `b41077f9...` | SUSFS 补丁 commit（`gki-android15-6.6`） |
@@ -132,13 +134,13 @@
 resolve 任务（约 10 秒）
  ├─ 解析 LineageOS nightly / manifest / boot.img
  ├─ 解析 kernel / modules / devicetrees 的精确 commit
- ├─ 解析 SukiSU Nova 最新 release（tag + arm64 APK + sha256 digest）
+ ├─ 解析管理器包：SukiSU Nova 最新 release（tag + arm64 APK + sha256 digest）或 FinaSU 固定 v2.0.6（commit + APK + sha256）
  └─ 检查同 tag 的 Release 是否存在（存在则跳过）
 
 build 任务（约 13–20 分钟）
  ├─ 释放磁盘 / 安装依赖
  ├─ 按 commit 检出 kernel、modules、devicetrees（去掉 .git，避免版本串多 "+"）
- ├─ 克隆 SukiSU Nova 驱动并软链到 drivers/kernelsu
+ ├─ 按 manager 克隆 SukiSU Nova 驱动或 FinaSU（setup.sh --dir）并软链到 drivers/kernelsu
  ├─ [SUSFS] 拉 susfs4ksu 补丁 → 打 50 补丁 → 应用两处修复（见下文）
  ├─ [容器] SYSVIPC kABI 补丁；[cgroup 限制] 追加 cgroup-limits kABI 补丁
  ├─ [NTsync] 应用 ntsync 驱动补丁（drivers/misc/ntsync.c + UAPI）
@@ -151,9 +153,9 @@ build 任务（约 13–20 分钟）
  ├─ 下载官方 boot.img（带 sha256 校验）
  ├─ 用 magiskboot 解包 + extract-ikconfig 提取真实 .config（含 BTF）
  ├─ 从官方内核 banner 解析 clang 版本（based on rXXXXX）→ 按 manifest clang commit 恢复/下载对应工具链
- ├─ 合并 config/hummer_sukisu[_susfs].config → olddefconfig
+ ├─ 合并 config/hummer_sukisu[_susfs].config 或 config/hummer_finasu.config → olddefconfig
  ├─ 校验关键 CONFIG 和 KERNELRELEASE
- ├─ headers_install + 编译 Image
+ ├─ headers_install + 编译 Image（fina 传 KSU_REQUIRE_PREINIT=1 + 管理器签名校验值）
  ├─ magiskboot 重打包 boot.img + 打包 AnyKernel3
  ├─ 下载并校验官方管理器 APK
  ├─ 写 build-info.txt / kernel.config
@@ -167,14 +169,14 @@ build 任务（约 13–20 分钟）
 
 | 产物 | 命名 |
 | --- | --- |
-| boot.img | `boot-<日期>-sukisu-susfs.img` / `boot-<日期>-sukisu.img` |
+| boot.img | `boot-<日期>-sukisu-susfs.img` / `boot-<日期>-sukisu.img` / `boot-<日期>-finasu-susfs.img` |
 | AnyKernel3 | `AK3-<内核版本串>-hummer-<变体>-<日期>.zip` |
-| 管理器 | `SukiSU-Nova-manager.apk` |
+| 管理器 | `SukiSU-Nova-manager.apk`（默认）/ `FinaSU-manager.apk`（fina） |
 | 元数据 | `build-info.txt`、`kernel.config`、`stock.config` |
 | Actions artifact | `hummer-<变体>-<日期>` |
 | Release tag | `lineage-24.0-<日期>-hummer-<变体>` |
 
-变体有两种：`sukisu-susfs`（默认）和 `sukisu`（关 SUSFS）。两者 tag 不同，互不覆盖。
+变体有三种：`sukisu-susfs`（默认）、`sukisu`（关 SUSFS）和 `finasu-susfs`（FinaSU built-in + 全部内置能力）。tag 不同，互不覆盖。
 
 每个 Release 的正文都有 `### SHA-256` 小节，列出 AK3 zip、辅助模块 zip（LogBox / NTsync-perm / BBR-enable）、`boot.img` 和管理器 APK 的校验值，刷前对一下即可，不用自己下载后再算。GitHub 侧也保存了同样的值，可以交叉验证：
 
@@ -188,6 +190,7 @@ gh api repos/Dry-Earth/oneplus-sukisu-lineageos24/releases/tags/<tag> \
 | 版本 | tag | Latest | 说明 |
 |---|---|---|---|
 | 默认（推荐） | `lineage-24.0-<日期>-hummer-sukisu-susfs` | ✅ | SUSFS + Droidspaces + NTsync + 扩展 |
+| FinaSU 版（手动 `manager=fina`） | `lineage-24.0-<日期>-hummer-finasu-susfs` | ❌ | FinaSU v2.0.6 built-in（SUSFS Inline）+ 全部内置能力 + NoMount；不占 Latest |
 | 可选 cgroup 变体 | `lineage-24.0-<日期>-hummer-sukisu-susfs-cgroup` | ❌ | 同上 + `--cpus` / `--pids-limit` |
 | 可选 USB 串口变体 | `lineage-24.0-<日期>-hummer-sukisu-susfs-usb` | ❌ | 默认 + FTDI / CH341 / CP210x / PL2303 |
 | cgroup + USB | `lineage-24.0-<日期>-hummer-sukisu-susfs-cgroup-usb` | ❌ | 两者都带 |
@@ -198,7 +201,7 @@ gh api repos/Dry-Earth/oneplus-sukisu-lineageos24/releases/tags/<tag> \
 
 > 定时 20:00 的“全开”会自动读取 `workflow_dispatch` 下所有 `enable_*` 输入并全部置为 `true`；以后新增 `enable_*` 不需要再改全开列表（但仍需把功能接入 resolve / build 步骤）。同日期同 tag 的 Release 已存在且管理器未变时仍会跳过。
 
-带 `tag_suffix` 的版本都是正式 Release（不是 prerelease），但**不占用 Latest 标记**；只有 `*-test` 后缀才是 prerelease。默认版用空 suffix 构建，占 Latest。
+带 `tag_suffix` 的版本都是正式 Release（不是 prerelease），但**不占用 Latest 标记**；只有 `*-test` 后缀才是 prerelease。默认版用空 suffix 构建，占 Latest；`finasu-susfs` 即使不带 suffix 也不会抢占 Latest（Latest 始终留给默认 SukiSU 版），可用 `-test` 后缀发 prerelease 验证构建。
 
 cgroup / USB 变体用 `tag_suffix=-cgroup` / `-usb` 构建；USB 串口如果手动开启而没填 suffix，会**自动加 `-usb`**，不会覆盖默认版。
 
@@ -248,6 +251,7 @@ tag_suffix=-full
 | **SUSFS** | input `susfs_commit` | `b41077f9…` | 改默认值，或触发时填 input | 手动 |
 | **SukiSU 驱动** | input `sukisu_ref` | `latest`（SUSFS 时实际是 `builtin-new` 分支 tip） | 填 tag / commit 可固定；分支 tip 会移动 | 半自动 |
 | **SukiSU 管理器 APK** | `resolve` 时从官方 latest release 解析 | 当前 v3.0.0，`1202adb8…` | 不需要手动 | 自动 |
+| **FinaSU** | workflow env `FINASU_TAG` / `FINASU_COMMIT` / `FINASU_APK_URL` / `FINASU_APK_SHA256` | `v2.0.6` @ `2021267c…`；APK `7bdb0440…` | 同时改 tag/commit/URL/SHA；签名证书变化时还要改 `FINASU_EXPECTED_SIZE/HASH` | 手动 |
 | **NoMount 内核** | `NOMOUNT_COMMIT`（step env + build env） | `dcd77d03…`（v2.3.1） | 改 env；用户态元模块需单独更新 | 手动 |
 | **Droidspaces SYSVIPC 补丁** | `DROIDSPACES_COMMIT`（step env） | `77e63323…` | 改 step env | 手动 |
 | **cgroup kABI 补丁** | `CGROUP_KABI_COMMIT`（step env） | `dc0f76be…` | 改 step env | 手动 |
@@ -264,6 +268,18 @@ tag_suffix=-full
 - clang 的 manifest commit 和版本目录都自动解析；只有官方内核缺少 banner 时才会用到 fallback。
 - **定时构建只自动跟随 LineageOS nightly**；SUSFS / NoMount / Droidspaces / Goldzxcbug / AnyKernel3 / Magisk 都是固定 pin，上游更新不会自动触发构建。要升级就改 pin，再手动 Run 或等新的 nightly。
 - SukiSU 管理器发新 release 会触发重建（skip 逻辑会比较 `sukisu_release` 和 `manager_apk_sha256`）；但 SukiSU 驱动在 SUSFS 下跟的是 `builtin-new` 分支 tip，只有真正构建时才解析，不会单独触发。
+
+### FinaSU（`manager=fina`）
+
+手动触发 workflow 时把 `manager` 选为 `fina` 即可编译 FinaSU 内置驱动；默认仍是 `sukisu`，定时任务（包括 20:00 全开版）也只跑 SukiSU。
+
+- **固定版本**：`LyraVoid/FinaSU` `v2.0.6`（commit `2021267c6a532ebe46354cfeb6211baf15919d13`），构建时保留 `.git` 让 `KSU_VERSION_FULL` 报告真实 tag/commit。
+- **接入方式**：`FinaSU/kernel/setup.sh --dir <FinaSU>` 把 `drivers/kernelsu` 软链到 FinaSU `kernel/`；配置用 `config/hummer_finasu.config`。
+- **全部内置能力**：`CONFIG_KSU=y`、`CONFIG_KSU_HOOK_SUSFS_INLINE=y`（不启用 Tracepoint / `CONFIG_KSU_MANUAL_HOOK`）、`CONFIG_KSU_DYNAMIC_MANAGER=y`，Kbuild 无条件编入 sucompat、kernel_umount、sulog、adb_root、selinux_hide、avc_spoof、shell_su_adb_only、dynamic manager grants、uts_view、mount_view_filter、module_blacklist、netisolate 等内核能力；SUSFS 10 个子项（含 `ENABLE_LOG` / `SPOOF_CMDLINE_OR_BOOTCONFIG`）全开，NoMount 内建（`CONFIG_NOMOUNT=y`，`enable_nomount=false` 会被拒绝）。
+- **签名校验**：编译时传入 `KSU_REQUIRE_PREINIT=1`、`KSU_EXPECTED_SIZE=0x2cc`、`KSU_EXPECTED_HASH=2d89b50a…`，与官方 `FinaSU_v2.0.6_33434-release.apk` 的 v2 签名证书一致；构建前先 `headers_install` 生成 preinit runner 需要的目标 UAPI 头。
+- **SUSFS 兼容**：仍使用 `susfs_commit`（默认 `b41077f9…`，SUSFS v2.4.0）；构建时运行 FinaSU 的 `kernel/tools/check_susfs_inline.sh`，缺少任一 `ksu_handle_*` 直调点即失败，不会回退 Tracepoint。SUSFS 的 `setprocattr` 修复同样会应用。
+- **运行时开关**：这些能力都会编进内核，具体开关和规则在 FinaSU 管理器里管理（Folk Mount、FolkZygisk、Sui、NoMount/UTS View/net-isolate 等用户态能力也都在管理器里）。FinaSU 管理器自带的 `force_feature` 可以在管理器里强制某些内核特性默认值（被强制的项管理器会标 `[FORCED]` 且禁止覆盖），构建脚本不预设这些值，避免替用户锁定 `adb_root` / `shell_su_adb_only` 等敏感默认。
+- **产物**：`boot-<日期>-finasu-susfs.img`、`FinaSU-manager.apk`；Release tag `lineage-24.0-<日期>-hummer-finasu-susfs`（可加 `-test` 发 prerelease）。`fina` 要求 `enable_susfs=true`、`enable_nomount=true`，不满足会在 resolve 阶段直接报错。
 
 ---
 
@@ -1301,6 +1317,7 @@ A：公开仓库连续 60 天无活动时 GitHub 可能暂停 schedule，手动 
 
 ## 📝 版本历史
 
+- **2026-12-17（FinaSU 选项）**：新增 workflow input `manager`（`sukisu` 默认 / `fina`），支持 FinaSU `v2.0.6` 内置驱动（SUSFS Inline + 全部内置能力 + 全 SUSFS 子项 + NoMount），新增 `config/hummer_finasu.config`；`fina` 构建会校验管理器签名（`0x2cc / 2d89b50a…`）、preinit UAPI 头、`check_susfs_inline.sh` 直调点，并产出 `finasu-susfs` 变体（不占 Latest）。
 - **2026-12-16（USB 串口内建 FTDI）**：`enable_usb_serial` 现在除 CH341 / CP210x / PL2303 外还内建 `CONFIG_USB_SERIAL_FTDI_SIO=y`。原因是开启开关后 `USB_SERIAL` 从官方的 `=m` 变成 `=y`，厂商 `ftdi_sio.ko` 自动加载时会先 `modprobe usbserial`，而 `usbserial` 已内建、加载报 `File exists` 而中止，FTDI 因此不可用；一并内建后不依赖 `vendor_dlkm`。关闭开关时仍保持官方 `USB_SERIAL=m` + `FTDI_SIO=m`。
 - **2026-12-12（Release 正文自带 SHA-256）**：发布步骤现在会在打包完成后计算 `AK3-*.zip`、`modules-zip/*.zip`（LogBox / NTsync-perm / BBR-enable）和 `boot-*.img` 的 SHA-256，写进 Release 正文的 `### SHA-256` 小节（管理器 APK 的校验值原本就有）。刷之前不用再下载文件自己算，直接对着 Release 页面核对即可。
 - **2026-12-12（eBPF 加固开关：实测无效后移除）**：曾新增 `enable_bpf_hardening`（`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`）并跑通验证构建（`tag_suffix=-bpf-test`，[run 48934526109](https://github.com/Dry-Earth/oneplus-sukisu-lineageos24/actions/runs/48934526109)，13m16s，守卫 `7146 official symbols kept, 56 new symbols added`）。刷入 `-full` 后确认它在 Android 上无效：开机的 `netbpfload`（`NetBpfLoad.cpp`，以 root 运行）会主动把 `unprivileged_bpf_disabled` 写回 0，WARNING 与 `spectre_v2: Vulnerable` 照旧——6.4 之后内核只要有人 write 就打印警告，所以那条 WARNING 与 config 默认值无关。该开关已删除（config fragment、workflow 接线、`resolve_build.py` 输出、`crc-test.yml` 矩阵项），构建恢复为完全跟随官方 config；结论与"运行时写 2"的方法保留在「非特权 eBPF 与 Spectre 警告」和 `docs/known-logs.md`。同时修正 `docs/known-logs.md` 的 taint 说明：`taint=4608` 是 `TAINT_OOT_MODULE`(4096) + `TAINT_WARN`(512)，512 正是 `pmic_arb_wait_for_done` 那条 WARN 置上的（旧文档误记为 staging driver）。
