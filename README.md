@@ -66,6 +66,19 @@
 
 ---
 
+## 🔗 相关源码仓库
+
+| 仓库 | 作用 | 本项目如何使用 |
+|---|---|---|
+| [LineageOS/android_kernel_oneplus_sm8750](https://github.com/LineageOS/android_kernel_oneplus_sm8750) | 内核源码（`lineage-24.0`，6.6.144） | **必需**：CI 从官方 manifest 解析 commit 后检出，应用补丁并编译 `Image` |
+| [LineageOS/android_kernel_oneplus_sm8750-modules](https://github.com/LineageOS/android_kernel_oneplus_sm8750-modules) | 厂商外置模块源码（audio / camera / graphics / bt 等） | **不参与构建**（只出 `Image`，模块由官方 ROM 的 `vendor_dlkm` / `system_dlkm` 提供）；用于对照模块清单和 CRC |
+| [OnePlusAce5Pro-development/android_device_oneplus_sm8750-common](https://github.com/OnePlusAce5Pro-development/android_device_oneplus_sm8750-common) | sm8750 通用设备树（`seventeen` 分支） | **参考**：页大小、boot 布局、官方内核配置来源、模块 load 列表 |
+| [OnePlusAce5Pro-development/android_device_oneplus_hummer](https://github.com/OnePlusAce5Pro-development/android_device_oneplus_hummer) | hummer 机型设备树（`uwu-17.0` 分支） | **参考**：机型编译 flags、super 分区、props、firmware |
+
+> 设备树仓库不参与构建；构建以官方 `build-manifest.xml` + 官方 `boot.img` 为准。仓库参数核对细节与“为什么不直接编译这些仓库”见 [项目概览文档](docs/overview.md)。
+
+---
+
 ## 🔎 快速索引
 
 - **我要刷 FinaSU 全开版** → [FinaSU 使用指南](docs/finasu.md) + [刷入指南](docs/flash-and-recovery.md)
