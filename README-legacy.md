@@ -17,6 +17,7 @@
 - [编译规格](#-编译规格)
 - [相关仓库](#-相关仓库)
 - [工作流使用指南](#-工作流使用指南)
+- [FinaSU 使用指南（含隐藏规则与设置）](#finasu-使用指南)
 - [SUSFS 使用指南](#-susfs-使用指南)
 - [疑难排查记录](#-疑难排查记录)
 - [刷入指南](#-刷入指南)
@@ -274,7 +275,21 @@ tag_suffix=-full
 - 定时构建自动跟随 LineageOS nightly、SukiSU Nova 最新 release 和 FinaSU 最新 release；SUSFS / NoMount / Droidspaces / Goldzxcbug / AnyKernel3 / Magisk 仍是固定 pin，上游更新不会自动触发构建。要升级就改 pin，再手动 Run 或等新的 nightly。
 - SukiSU Nova / FinaSU 管理器发新 release 会触发重建（skip 逻辑会比较 `manager_release` 和 `manager_apk_sha256`）；但 SukiSU 驱动在 SUSFS 下跟的是 `builtin-new` 分支 tip，只有真正构建时才解析，不会单独触发。
 
-### FinaSU（`manager=fina`）
+## FinaSU 使用指南
+
+### 目录
+
+- [自动构建与自动更新](#自动构建与自动更新)
+- [刷入与首次设置](#刷入与首次设置)
+- [全部内置能力](#全部内置能力)
+- [SUSFS 使用与隐藏规则](#susfs-使用与隐藏规则)
+- [NoMount 与旧元模块](#nomount-与旧元模块)
+- [模块与日志清理建议](#模块与日志清理建议)
+- [常见问题](#常见问题)
+
+---
+
+### 自动构建与自动更新
 
 FinaSU 既有手动入口（把 `manager` 选为 `fina`），也有每天 21:00（北京时间）的自动全开版定时任务：
 
@@ -287,6 +302,290 @@ FinaSU 既有手动入口（把 `manager` 选为 `fina`），也有每天 21:00�
 - **SUSFS 兼容**：仍使用 `susfs_commit`（默认 `b41077f9…`，SUSFS v2.4.0）；构建时运行 FinaSU 的 `kernel/tools/check_susfs_inline.sh`，缺少任一 `ksu_handle_*` 直调点即失败，不会回退 Tracepoint。SUSFS 的 `setprocattr` 修复同样会应用。
 - **运行时开关**：这些能力都会编进内核，具体开关和规则在 FinaSU 管理器里管理（Folk Mount、FolkZygisk、Sui、NoMount/UTS View/net-isolate 等用户态能力也都在管理器里）。FinaSU 管理器自带的 `force_feature` 可以在管理器里强制某些内核特性默认值（被强制的项管理器会标 `[FORCED]` 且禁止覆盖），构建脚本不预设这些值，避免替用户锁定 `adb_root` / `shell_su_adb_only` 等敏感默认。
 - **产物**：`boot-<日期>-finasu-susfs.img`、`FinaSU-manager.apk`；Full FinaSU Release tag `lineage-24.0-<日期>-hummer-finasu-susfs-full`，默认 FinaSU tag `lineage-24.0-<日期>-hummer-finasu-susfs`（可加 `-test` 发 prerelease）。`fina` 要求 `enable_susfs=true`、`enable_nomount=true`，不满足会在 resolve 阶段直接报错。
+
+#### 更新时机
+
+- 每天 21:00 的 FinaSU 全开版任务会检查 LineageOS 最新 nightly 和 FinaSU 最新正式 release；**LineageOS 出新 nightly 或 FinaSU 发新 release** 都会触发构建并更新同名 Release。
+- FinaSU 只跟最新**正式 release**，不跟 main 分支未发版的 commit，也不跟 prerelease / draft。
+- FinaSU 新 release 若新增 `KSU*` 能力开关，会在构建时自动开启；若上游移除 SUSFS Inline 直调点、更换管理器签名证书或引入不兼容的接入契约，构建会 fail-safe 失败，不会发出坏包。
+- SUSFS 补丁仍固定为 v2.4.0（`b41077f9…`），不会自动跟随 FinaSU 文档里的 SUSFS pin；若未来 FinaSU 需要更新版 SUSFS，构建检查会失败，需要人工更新 `susfs_commit` 后验证。
+
+#### FinaSU 变体与命名
+
+| 版本 | tag | Latest | 说明 |
+|---|---|---|---|
+| FinaSU 默认版（手动 `manager=fina`） | `lineage-24.0-<日期>-hummer-finasu-susfs` | ❌ | 最新 FinaSU built-in（SUSFS Inline）+ 全部内置能力 + NoMount；不占 Latest |
+| FinaSU 全开版（定时 21:00） | `lineage-24.0-<日期>-hummer-finasu-susfs-full` | ❌ | 在默认 FinaSU 基础上自动启用 workflow 所有 `enable_*`（当前含 Droidspaces、cgroup 限制、NTsync、extras、USB 串口、BBR 默认、nftables）；不占 Latest |
+| FinaSU 测试版 | 加 `tag_suffix=-fina-test` 等 `*-test` 后缀 | ❌ | prerelease，仅用于验证构建 |
+
+产物：`boot-<日期>-finasu-susfs.img`、`AK3-<内核版本串>-hummer-finasu-susfs-<日期>.zip`、`FinaSU-manager.apk`（原始下载文件是官方 `<app>_v<版本>_<构建号>-release.apk`，仓库 Release 里统一命名为 `FinaSU-manager.apk`）。
+
+---
+
+### 刷入与首次设置
+
+#### 刷入前确认
+
+1. 手机当前 ROM 必须是 LineageOS 24.0，且与 Release 的 `BUILD_DATE` / 内核版本串对应（例如 `6.6.144-4k-g01ee97578159`）；先 OTA 到同一 nightly 再刷内核。
+2. 备份当前 `boot` 分区（Kernel Flasher / Recovery 备份，或保留官方同版本 `boot.img` 以便回滚）。
+3. 刷入方式：Kernel Flasher / ReKernelFlasher 刷 `AK3-*.zip`，或 Recovery / fastboot 刷 `boot-<日期>-finasu-susfs.img`；首次刷入如 AVB 报错，按 [刷入指南](docs/flash-and-recovery.md) 补 `fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img`。
+
+#### 管理器（必须配套）
+
+- 从**同一个 Release** 下载并安装 `FinaSU-manager.apk`（官方包名 `me.yuki.fina`，当前 `v2.0.6` / versionCode `33434`）。
+- 内核按官方 FinaSU 管理器签名证书校验（`0x2cc / 2d89b50a…`），管理器 APK 不要单独升级，也不要混用 SukiSU Nova / KernelSU 管理器；等下一次内核构建一起更新。
+- 不需要安装旧 NoMount 元模块或 SUSFS Manager 模块（见下文各节）。
+
+#### 首次开机检查
+
+打开 FinaSU 管理器 → **主页**，确认：
+
+- 管理器版本：`v2.0.6 (33434-x)`
+- 内核版本：与本 Release 一致（如 `6.6.144-4k-g01ee97578159`）
+- 内核完整版本：`v2.0.6-<commit>@HEAD`（保留 `.git` 的版本信息）
+- 钩子类型：`SUSFS Inline Syscall Redirect`
+- SUSFS：`v2.4.0 · Built-In · 无需应用`
+- SELinux：`强制执行`（enforcing）
+- 模块挂载：显示当前使用的 Folk Mount provider（内置 Magic Mount、内置 VFS/NoMount 或 metamodule）
+
+命令行核对编译项（`/proc/config.gz` 普通 shell 可读）：
+
+```bash
+adb shell "zcat /proc/config.gz | grep -E '^CONFIG_KSU_HOOK_SUSFS_INLINE=|^CONFIG_KSU_SUSFS=|^CONFIG_NOMOUNT=|^CONFIG_USB_SERIAL_FTDI_SIO='"
+```
+
+应看到 `CONFIG_KSU_HOOK_SUSFS_INLINE=y`、`CONFIG_KSU_SUSFS=y`、`CONFIG_NOMOUNT=y`、`CONFIG_USB_SERIAL_FTDI_SIO=y`（全开版还包含 CH341/CP210x/PL2303 与 `CONFIG_USB_SERIAL=y`）。
+
+> 注意：FinaSU 默认不授予 `com.android.shell` root（超级用户里显示 `UMOUNT`），所以 `adb shell su` 报 `inaccessible or not found` 是正常现象。需要 root shell 时在 FinaSU **超级用户 → Shell → 超级用户** 临时打开，用完建议关回去。
+
+#### 功能页建议初始状态
+
+设置 → **功能**：
+
+| 项目 | 建议 | 说明 |
+|---|---|---|
+| 卸载模块（总开关） | 开 | 允许 App 按 Profile 卸载模块挂载 |
+| 默认卸载模块 | 开 | 未自定义 Profile 的 App 默认看不到模块修改 |
+| 自定义卸载挂载点 | 按需 | 一般不用填 |
+| FinaSU Hide | 按需开 | 隐藏一部分 Bootloader 解锁相关属性 |
+| 隐藏挂载记录 | 开 | 从 App/隔离进程的 `/proc` 挂载视图移除 root 与模块挂载记录 |
+| AVC 日志伪装 | 开 | 隐藏 SELinux 审计日志中的 KSU 目标上下文 |
+| SU 日志 | 按需 | 记录 root 事件到日志文件；不想留操作记录可关闭 |
+| 允许任意应用成为动态管理器 | 关（默认） | 实验选项，日常不需要打开 |
+| FolkZygisk | 按需开 | 使用 Zygisk 模块（如 LSPosed）或 Sui 时开启；开启通常需重启 |
+| Sui | 按需开 | 使用 Shizuku API 后端时开启，依赖 FolkZygisk |
+| Folk Mount | 自动即可 | 需要 NoMount VFS 时再选内置 (VFS)/NoMount |
+| NoMount | 按需 | 见 [NoMount 与旧元模块](#nomount-与旧元模块) |
+
+---
+
+### 全部内置能力
+
+#### FinaSU 官方"内置能力"
+
+FinaSU 上游把这些称为 built-in capabilities（随 FinaSU 发布的 `ksud` 和管理器提供运行时支持，不是单独安装的普通模块）：
+
+| 能力 | 所在层 | 说明 |
+|---|---|---|
+| **Folk Mount** | 管理器 / ksud | 模块挂载引擎：内置 Magic Mount、Metamodule、内置 VFS/NoMount、关闭等模式 |
+| **FolkZygisk** | 管理器 / ksud | 内置 Zygisk 提供者，供 Zygisk 模块和 Sui 使用 |
+| **Sui** | 管理器 / ksud | Shizuku API 后端，依赖可用的 Zygisk 提供者（内置 FolkZygisk 或兼容外部提供者） |
+| **NoMount** | 内核 + 管理器/ksud | VFS 路径重定向后端；本仓库内核内建 `CONFIG_NOMOUNT=y`，用户态规则由 FinaSU 提供 |
+| **UTS View** | 内核 + 管理器 | 按应用伪装 `uname` 内核信息（对应内核 `uts_view` 能力） |
+| **网络隔离（net-isolate）** | 内核 + 管理器 | 按 UID 阻止应用建立新的网络连接（对应内核 `netisolate` 钩子） |
+| **SUSFS** | 内核补丁 + FinaSU 接入 | 内核隐藏能力；需源码集成 SUSFS 补丁（本仓库固定 v2.4.0）并开启 FinaSU 的 SUSFS 管理 |
+
+#### 编译进内核的全部能力
+
+- **内核特性开关（`policy/feature.c`，全部可用）**：`su_compat`、`kernel_umount`、`sulog`、`adb_root`、`selinux_hide`、`avc_spoof`、`shell_su_adb_only`、`dynamic_manager_grants`、`uts_view`、`mount_view_filter`。
+- **Kbuild 无条件编入的对象**：`module_blacklist`、`netisolate`、LSM hook、setuid hook、syscall inline hook、`tp_marker`、`init_module_filter`、supercall / dispatch / perm、allowlist、app profile、feature、uid policy、boot_event、ksud_integration、btf_parser、SELinux inode/rules/sepolicy、sulog event/fd、preinit runner、APK 签名校验 / 包监听 / throne tracker / dynamic manager、SUSFS extension。
+- **SUSFS 10 个子项全开**：`SUS_PATH`、`SUS_MOUNT`、`SUS_KSTAT`、`SPOOF_UNAME`、`ENABLE_LOG`、`HIDE_KSU_SUSFS_SYMBOLS`、`SPOOF_CMDLINE_OR_BOOTCONFIG`、`OPEN_REDIRECT`、`SUS_MAP`、`PRIORITY_UID_FILTER`。
+- **关键 Kconfig**：`CONFIG_KSU=y`、`CONFIG_KSU_HOOK_SUSFS_INLINE=y`、`CONFIG_KSU_DYNAMIC_MANAGER=y`、`CONFIG_NOMOUNT=y`；未启用 Tracepoint / `KSU_MANUAL_HOOK`。
+- 未添加 `CONFIG_KSU_NOPRINTK`；`force_feature` 不通过 boot cmdline 预设，敏感特性（如 `adb_root`、`shell_su_adb_only`）保持默认关闭，由管理器里手动开关。
+
+> 这些能力是编进内核的**能力**；实际是否生效仍取决于 FinaSU 管理器里的运行时开关、App Profile 和 SUSFS 规则。
+
+---
+
+### SUSFS 使用与隐藏规则
+
+#### 管理方式
+
+- 主页应显示 `SUSFS v2.4.0 · Built-In · 无需应用`。
+- 打开 **设置 → 功能 → SUSFS**，确认概览：
+  - `SUSFS Provider：Built-In v2.4.0 · GKI`
+  - 管理方式：**FinaSU 管理**（使用独立 FinaSU 配置，保存在 `/data/adb/ksu/finasu-susfs/`，不安装 `ksu_susfs`，不修改第三方设置）
+- **不要**同时安装旧 SUSFS Manager 模块（`susfs_manager`）或第三方 `ksu_susfs`；不要在未停用其他写入方时切到"外部管理"。
+- FinaSU 的 SUSFS 规则和内置 **FinaSU Hide** 是两套不同东西：FinaSU Hide 负责隐藏 Bootloader/调试相关属性；`/proc/cmdline`、`/proc/bootconfig` 的伪装要靠 SUSFS 的"伪装 cmdline / bootconfig"。
+
+#### 第一步：功能页推荐开关
+
+见[功能页建议初始状态](#功能页建议初始状态)。核心四项：`卸载模块（总开关）` 开、`默认卸载模块` 开、`隐藏挂载记录` 开、`AVC 日志伪装` 开；`FinaSU Hide` 按需；`SU 日志` 按需（想少留痕迹就关）。
+
+#### 第二步：SUSFS → 概览
+
+- 打开 **开机自动应用**（默认关闭；安全模式会跳过所有应用操作）。
+- 每次修改配置后：**保存 → 立即应用**；涉及规则移除、动态 kstat 等操作需要重启，按页面提示即可。
+- 可用 **导出 JSON** 备份配置；换内核/重刷后可用 **导入 JSON** 恢复 FinaSU 配置（只替换 FinaSU 保存的配置，不会清除第三方规则）。
+
+#### 第三步：SUSFS → 基础设置
+
+| 项目 | 建议值 | 说明 |
+|---|---|---|
+| 隐藏 SUSFS 挂载 | 启用 | 隐藏 SUSFS 相关挂载痕迹 |
+| SUSFS 日志 | 关闭 | 关闭 SUSFS 内核日志，减少日志痕迹；排查问题时可临时开启 |
+| AVC 伪装 | 启用 | 隐藏 SELinux 审计日志中的 KSU 目标上下文 |
+| 伪装 uname | 不管理 / 使用真实字段 | 本内核版本串与官方格式一致，通常不需要伪装；它与 UTS View 不能同时占用身份伪装通道 |
+| 伪装 cmdline / bootconfig | 可选（见下文） | 仅保存替换文本；不读取实时值，删除配置不会自动还原已生效伪装 |
+| App UID 检测阻断 | 先留空 | 只有明确有 App 通过 priority/ioprio 接口探测时，再选择要保护的应用 |
+
+#### 第四步：SUSFS → 路径隐藏（隐藏规则）
+
+打开 **路径隐藏 → 添加规则 → 批量添加规则**，每行填一条绝对路径。针对本仓库当前默认模块（`zygisk_lsposed`、`droidspaces`）和 FinaSU/LSPosed 运行目录，推荐：
+
+```text
+/data/adb/ksu
+/data/adb/ksu/log
+/data/adb/ksu/bin
+/data/adb/ksu/lib
+/data/adb/ksu/zygisk
+/data/adb/ksu/finasu-susfs
+/data/adb/ksu/module_configs
+/data/adb/ksud
+/data/adb/lspd
+/data/adb/modules
+/data/adb/modules/zygisk_lsposed
+/data/adb/modules/droidspaces
+/data/adb/modules_update
+```
+
+填写说明：
+
+- 默认保持 **仅解析一次路径** 即可；如果模块更新/重建后发现隐藏失效，再编辑规则打开 **对新应用进程重复生效**。
+- FinaSU 提示路径规则不是递归隐藏整个目录，所以 `/data/adb/ksu`、`/data/adb/modules` 下的关键子目录也一并列出。
+- 这些规则作用于非 root 应用进程（由 SUSFS 的路径隐藏钩子处理）；不会影响 root/shell 里模块脚本自己的文件访问。
+- 不要通过 SUSFS 隐藏 FinaSU 管理器包名（路径规则不管包名，且可能影响管理器）；也不要添加不存在的路径（如已删除的 `/data/adb/metamodule`）。
+- 如果添加后 FinaSU 管理器或某个 App 行为异常，先移除对应规则（尤其是 `/data/adb/ksu`），重启验证。
+
+#### 第五步：其他标签页
+
+- **文件伪装 → 隐藏内存映射**：先留空。只有检测 App 在 `/proc/pid/maps` 里确实看到某个具体文件路径时，再把那个**文件路径**加进去（不要填目录）。
+- **文件伪装 → 文件元数据伪装（kstat）**：先留空；需要伪装 stat 元数据时再加，且通常需要下次正常启动生效。
+- **重定向**：留空。`OPEN_REDIRECT` 会改变文件打开目标，配置错误容易影响 App，无明确需求不要加。
+- **扩展**：Built-In provider 通常不提供 LKM 专属扩展，留空即可。
+
+#### 第六步：保存、应用、重启与验证
+
+1. 点 **保存**，再点 **立即应用**；
+2. 重启手机（部分操作需要重启或在下次正常启动生效）；
+3. 回 **设置 → 功能 → SUSFS → 概览**，确认上次应用回执没有失败项；
+4. 用目标检测 App/场景自行验证；FinaSU 提示"内核已确认"只代表内核接受了操作，不等于隐藏效果已被独立证明。
+
+#### 关于"伪装 cmdline / bootconfig"（可选进阶）
+
+- 当前内核 `/proc/cmdline` / bootconfig 中会带 `oplusboot.verifiedbootstate=orange`、`oplusboot.secure_type=3` 等解锁标志；普通系统属性可由 **功能 → FinaSU Hide** 处理，但它**不修改** `/proc/bootconfig` 和 `/proc/cmdline`。
+- 如果检测面需要 `cmdline`/`bootconfig` 也伪装：
+  1. 用 root 读取真实的 `/proc/bootconfig`（GKI 下 SUSFS 的 `SPOOF_CMDLINE_OR_BOOTCONFIG` 目标是 `/proc/bootconfig`）；
+  2. 把里面的解锁相关字段改成一致的自洽值（例如 `androidboot.verifiedbootstate` 改为 `green`、`androidboot.vbmeta.device_state` 改为 `locked`、`androidboot.flash.locked` 改为 `1`，保留其他字段格式不变）；
+  3. 打开 **SUSFS → 基础设置 → 伪装 cmdline / bootconfig**，粘贴文本（非空、少于 8192 UTF-8 字节，允许换行/制表符，不能包含其他控制字符），保存并应用/重启；
+  4. 想恢复真实值：点 **恢复真实 cmdline / bootconfig** 并立即应用。
+- 不确定格式时不要凭感觉写：把真实 `/proc/bootconfig` 内容发给我，可以帮你生成一份要粘贴的替换文本。
+
+#### 共享设置被外部修改警告
+
+如果功能页出现 **"共享设置已被外部修改"**（例如 `AVC 日志伪装: 关闭 → 开启`），说明旧模块/旧管理器在 FinaSU 保存设置后又改了内核运行值：
+
+1. 在 FinaSU 功能页把对应开关关闭再打开，重新保存当前想要的值；
+2. 如果仍未消掉，用 root 执行 `/data/adb/ksu/bin/ksud feature set <名称> <0|1>` 重新对齐基线；
+3. 刷新页面确认警告消失。
+
+#### 旧 SUSFS Manager / NoMount 残留清理
+
+如果之前装过 `susfs_manager` 或 `nomount` 模块，卸载后建议检查并清理：
+
+```bash
+## 确认模块目录已无旧模块
+ls /data/adb/modules /data/adb/modules_update
+
+## 旧 SUSFS Manager 留下的配置/日志（FinaSU 不使用这些）
+## 路径示例：
+## /data/adb/ksu/susfs_config
+## /data/adb/ksu/log/susfs_post_fs_data.log
+## /data/adb/ksu/log/susfs_post_mount.log
+## /data/adb/ksu/log/susfs_service.log
+## /data/adb/ksu/log/susfs_boot_completed.log
+## /data/adb/ksu/log/mount.log
+```
+
+- FinaSU 自己使用 `/data/adb/ksu/finasu-susfs/` 保存 SUSFS 配置，不要删除它。
+- `/data/adb/ksu/log` 下当前启动的 `dmesg.log`、`logcat.log`、`sulog-YYYY-MM-DD.log` 是 FinaSU 运行日志，会持续写入；不想留 root 操作记录时在功能页关闭 **SU 日志**，并用 LogBox 或手动清理日志。
+- `/sdcard/Download` 里的旧安装包/内核 zip（如旧的 `hummer-sukisu-*.zip`、`SukiSU_Nova_*.apk`、`lsp.zip`、`FinaSU-manager.apk`）任何有存储权限的 App 都能看到，介意的话直接删除。
+
+---
+
+### NoMount 与旧元模块
+
+- 本仓库内核内建 NoMount 内核支持（`CONFIG_NOMOUNT=y`，上游 `maxsteeel/nomount` v2.3.1 @ `dcd77d03…`）；FinaSU 管理器自带 NoMount 用户态后端（规则生成、例外 UID、热注入/撤回等），**不需要安装旧的 `nomount` 元模块**。
+- FinaSU 检测到 `/data/adb/modules/nomount` 这类上游元模块（id 为 `nomount`、带 `bin/nm` 或 `lkm/nomount.ko`）时，会把注入权让给它，主页"模块挂载"显示 `Metamodule · NoMount · v2.3.1`，FinaSU 内置 NoMount 后端会 stand down（不再自己写规则）。
+- 因此：
+  - **想用 FinaSU 内置 NoMount（推荐）**：卸载/停用旧的 `nomount` 元模块 → 在 FinaSU **设置 → 功能 → Folk Mount** 配置好后选择内置 (VFS)/NoMount → 重启 → 主页确认"模块挂载"不再是 Metamodule，NoMount 驱动 Ready 且规则数正常。
+  - **保留旧元模块**：FinaSU 也能兼容共存，但 NoMount 规则由旧元模块的 `nm` 写入，FinaSU 的 NoMount 例外 UID / 热操作不会接管。
+- 从 Magic Mount 切换到 NoMount 前注意默认可见性相反：NoMount 默认**所有 App 都能看到**注入的文件，只有"例外 UID"里的 App 看到原生视图；先配置好例外 App 再切换。
+- 如果卸载元模块后不切换模式，FinaSU 的自动模式会回落到内置 Magic Mount，模块照常生效，不会丢 root。
+- 页面显示"NoMount 已生成 0 / 0 条规则"不一定是故障：当前若没有模块提供可注入的 `system/` 文件，或在用 Magic Mount，规则数就是 0。NoMount 的完整内核实现和通用说明见 [NoMount 内建详解](docs/nomount.md)。
+
+---
+
+### 模块与日志清理建议
+
+- 正常模块列表应只显示你需要的模块；本项目实测环境只保留 `zygisk_lsposed`、`droidspaces`。
+- `susfs_manager` 不是 FinaSU 或本仓库自带的模块；它是第三方 **SuSFS Manager Auto Configuration Module**（ShirkNeko）的自动配置模块，只会在模块列表里出现，SUSFS 本体已编进内核。如果不用 SUSFS Manager 应用，建议停用/卸载该模块，SUSFS 规则统一在 FinaSU 管理。
+- 检查挂载状态：主页"模块挂载"显示 `Built-in (Magic Mount)` 或你选择的 NoMount VFS；`/data/adb/metamodule` 在卸载旧元模块后应不存在。
+- 每次切换内核/刷机后，FinaSU 的 SUSFS 配置保存在 `/data/adb/ksu/finasu-susfs/`，可跨刷内核保留（但换管理器/清 `/data/adb` 前先导出 JSON）。
+
+---
+
+### 常见问题
+
+**Q：FinaSU 和 SukiSU 管理器能混用吗？**  
+A：不能。FinaSU 内核按官方 FinaSU 管理器签名（`0x2cc / 2d89b50a…`）校验，必须使用同一 Release 的 `FinaSU-manager.apk`（`me.yuki.fina`）；SukiSU 内核用 SukiSU 管理器。管理器不要单独升级，等下一次内核构建一起更新。
+
+**Q：旧的 NoMount 元模块要卸载吗？**  
+A：不是强制，但要用 FinaSU 内置 NoMount 就卸载/停用；保留的话 FinaSU 会让旧模块接管注入，内置 NoMount 后端不工作。详见 [NoMount 与旧元模块](#nomount-与旧元模块)。
+
+**Q：模块列表里怎么多了 `susfs_manager`？**  
+A：那是第三方 SUSFS Manager 的自动配置模块残留（或你手动装的），不是 FinaSU 带来的；不用 SUSFS Manager 的话停用/卸载，规则改用 FinaSU 的 SUSFS 页面配置。
+
+**Q：为什么 `adb shell su` 报错 `inaccessible or not found`？**  
+A：FinaSU 默认没有给 `Shell`（UID 2000）ROOT 权限，超级用户页显示 `UMOUNT`。需要时在 FinaSU **超级用户 → Shell → 超级用户** 临时打开（用完建议关掉）；这不是 root 丢失。
+
+**Q：怎么确认 FTDI / NoMount / SUSFS 真的编进内核了？**  
+A：
+
+```bash
+adb shell "zcat /proc/config.gz | grep -E '^CONFIG_KSU_HOOK_SUSFS_INLINE=|^CONFIG_NOMOUNT=|^CONFIG_USB_SERIAL=|^CONFIG_USB_SERIAL_FTDI_SIO='"
+adb shell "ls -d /sys/module/ftdi_sio /sys/module/usbserial /sys/module/nomount"
+```
+
+**Q：FinaSU Hide 开了，为什么 `/proc/bootconfig` 还能看到解锁状态？**  
+A：FinaSU Hide 只处理部分系统属性（bootloader 解锁相关属性等），不改 `/proc/bootconfig` / `/proc/cmdline`；这部分要在 SUSFS → 基础设置里配置"伪装 cmdline / bootconfig"。
+
+**Q：改了 SUSFS 规则没生效？**  
+A：确认概览里已点 **保存 → 立即应用**，且需要重启的项已重启；再看"上次应用回执"是否有失败/跳过项。若从其他管理器切过来，不要保留两个写入方。
+
+**Q：怎么备份/恢复 SUSFS 配置？**  
+A：SUSFS 页面 → **导出 JSON** 保存；恢复时用 **导入 JSON**，导入后保存并按提示立即应用或重启。旧 SUSFS Manager 的规则不会自动迁移。
+
+---
+
+### 参考
+
+- 上游仓库：[LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU)（当前跟踪最新正式 release，当前 `v2.0.6`）
+- 上游内置能力文档：`https://github.com/LyraVoid/FinaSU/tree/main/website/docs/en/builtin`
+- 本仓库工作流与更新策略：[工作流使用指南](docs/workflow.md)
+- 通用 SUSFS 命令行/验证：[SUSFS 使用指南](docs/susfs.md)
+- 刷入与回滚：[刷入指南与基带分区备份恢复](docs/flash-and-recovery.md)
+- 排查记录：[疑难排查记录](docs/troubleshooting.md)
 
 ---
 

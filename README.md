@@ -11,7 +11,7 @@
 
 **Releases：** [github.com/Dry-Earth/oneplus-sukisu-lineageos24/releases](https://github.com/Dry-Earth/oneplus-sukisu-lineageos24/releases)
 
-**原 README 完整单页版：** [README-legacy.md](README-legacy.md)（拆分前的原版全文，内容未删减，适合一次看全部内容）
+**原 README 完整单页版：** [README-legacy.md](README-legacy.md)（原版全文 + 已同步 FinaSU 使用指南/隐藏规则/设置，适合一次看全部内容）
 
 ---
 
@@ -63,7 +63,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [README-legacy.md](README-legacy.md) | **拆分前的原 README 完整单页版**（内容未删减，保留原目录与全文） |
+| [README-legacy.md](README-legacy.md) | **原 README 完整单页版**（原全文未删减，并已同步 FinaSU 使用指南、隐藏规则与设置） |
 | [致谢与第三方组件](docs/credits.md) | 构建脚本/配置/文档作者、GPL 许可与第三方组件摘要 |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 完整第三方组件清单、钉定 commit、许可证与对应源码获取方式 |
 
