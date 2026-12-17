@@ -4,6 +4,8 @@
 
 ## 🧪 疑难排查记录
 
+> FinaSU 专属问题（管理器配对、NoMount 元模块、SUSFS 隐藏规则、共享设置被外部修改、`adb shell su` 不可用等）见 [FinaSU 使用指南](finasu.md)。
+
 这一节记录迁移到 SukiSU + SUSFS 过程中真实踩过的问题，方便以后对照日志排查。
 
 ### 1. 模块 WebUI 白屏（SUSFS 开启后）

@@ -21,9 +21,14 @@
 
 ```bash
 adb reboot bootloader
+# SukiSU 版：
 fastboot flash boot boot-<日期>-sukisu-susfs.img
+# FinaSU 版：
+# fastboot flash boot boot-<日期>-finasu-susfs.img
 fastboot reboot
 ```
+
+> FinaSU 内核请按对应 Release 的 `BUILD_DATE` / 内核版本串选择，刷完安装同 Release 的 `FinaSU-manager.apk`；首次切换建议先备份当前 boot 与 SUSFS 配置。
 
 首次刷入如果 AVB 报错，补一次：
 
@@ -33,7 +38,12 @@ fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
 
 ### 管理器（必读）
 
-内核按 **SukiSU Nova 官方管理器 APK** 的签名校验（`0x35c / 947ae944...`）。请从对应 Release 下载 `SukiSU-Nova-manager.apk` 安装，不要单独升级管理器；等下一次内核构建一起更新。
+管理器必须与内核配套，不能混用：
+
+- **SukiSU Nova 内核**：按官方 SukiSU Nova 管理器 APK 签名校验（`0x35c / 947ae944...`）。从对应 Release 下载 `SukiSU-Nova-manager.apk` 安装，不要单独升级管理器；等下一次内核构建一起更新。
+- **FinaSU 内核（`finasu-susfs` / `finasu-susfs-full`）**：按官方 FinaSU 管理器 APK 签名校验（`0x2cc / 2d89b50a...`）。从同一 Release 下载 `FinaSU-manager.apk` 安装（包名 `me.yuki.fina`，当前显示 `v2.0.6 (33434-x)`）；不要使用 SukiSU 或 KernelSU 管理器，也不要单独升级 APK。若之前装过 SukiSU 管理器，可卸载以免混淆。
+- 首次刷入 FinaSU 前建议卸掉旧 `nomount` 元模块和 `susfs_manager` 模块；完整配置步骤、隐藏规则和常见问题见 [FinaSU 使用指南](finasu.md)。
+- SUSFS 的 FinaSU 配置保存在 `/data/adb/ksu/finasu-susfs/`，刷入新内核后仍保留；换机/清 `/data/adb` 前可在 SUSFS 页面导出 JSON 备份。旧 SUSFS Manager 的规则不会自动迁移。
 
 ### 回滚
 

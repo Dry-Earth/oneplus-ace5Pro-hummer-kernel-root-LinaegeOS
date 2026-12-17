@@ -11,6 +11,7 @@
 - [NoMount 与旧元模块](#nomount-与旧元模块)
 - [模块与日志清理建议](#模块与日志清理建议)
 - [常见问题](#常见问题)
+- [已验证记录（2026-12-17 真机）](#已验证记录2026-12-17-真机)
 
 ---
 
@@ -44,6 +45,8 @@ FinaSU 既有手动入口（把 `manager` 选为 `fina`），也有每天 21:00�
 | FinaSU 测试版 | 加 `tag_suffix=-fina-test` 等 `*-test` 后缀 | ❌ | prerelease，仅用于验证构建 |
 
 产物：`boot-<日期>-finasu-susfs.img`、`AK3-<内核版本串>-hummer-finasu-susfs-<日期>.zip`、`FinaSU-manager.apk`（原始下载文件是官方 `<app>_v<版本>_<构建号>-release.apk`，仓库 Release 里统一命名为 `FinaSU-manager.apk`）。
+
+> 当前全开版包含 `enable_cgroup_limits=true`（实验性的 `CFS_BANDWIDTH` / `CGROUP_PIDS` cgroup 限制）；如果只求稳定、不需要 `--cpus` / `--pids-limit`，优先用 FinaSU 默认版或手动关闭 `enable_cgroup_limits` 的构建。全开版与默认版使用同一份 FinaSU 管理器/签名校验值。
 
 ---
 
@@ -102,6 +105,16 @@ adb shell "zcat /proc/config.gz | grep -E '^CONFIG_KSU_HOOK_SUSFS_INLINE=|^CONFI
 | Folk Mount | 自动即可 | 需要 NoMount VFS 时再选内置 (VFS)/NoMount |
 | NoMount | 按需 | 见 [NoMount 与旧元模块](#nomount-与旧元模块) |
 
+### 刷入后首次准备清单
+
+1. 安装同 Release 的 `FinaSU-manager.apk`，打开授权 root 给常用 root 应用；不需要 root 的 App 保持默认/UMOUNT。
+2. 主页核对：内核版本串、`v2.0.6-<commit>@HEAD`、`SUSFS Inline Syscall Redirect`、`SUSFS v2.4.0 · Built-In`、SELinux/Seccomp 状态。
+3. 设置 → 功能：按上表打开 `卸载模块总开关`、`默认卸载模块`、`隐藏挂载记录`、`AVC 日志伪装`；需要 Zygisk 模块（如 LSPosed）就开启 `FolkZygisk` 后重启；需要 Shizuku 后端再开 `Sui`。
+4. 卸载旧的 `nomount` 元模块（如果装过）；如果只想用内置 Magic Mount，保持 Folk Mount = 自动即可；要用 NoMount VFS 再按 [NoMount 与旧元模块](#nomount-与旧元模块) 切换。
+5. 卸载旧的 `susfs_manager` 模块（如果装过），按 [SUSFS 使用与隐藏规则](#susfs-使用与隐藏规则) 在 FinaSU 中配置隐藏规则，开启 `开机自动应用`，保存 → 立即应用 → 重启。
+6. 清理 `/sdcard/Download` 里的旧安装包/内核 zip，按需关闭 `SU 日志` 并清理 `/data/adb/ksu/log` 旧日志。
+7. 用 `adb shell` 或 root 终端核对内核配置（见下文命令）。
+
 ---
 
 ## 全部内置能力
@@ -129,6 +142,16 @@ FinaSU 上游把这些称为 built-in capabilities（随 FinaSU 发布的 `ksud`
 - 未添加 `CONFIG_KSU_NOPRINTK`；`force_feature` 不通过 boot cmdline 预设，敏感特性（如 `adb_root`、`shell_su_adb_only`）保持默认关闭，由管理器里手动开关。
 
 > 这些能力是编进内核的**能力**；实际是否生效仍取决于 FinaSU 管理器里的运行时开关、App Profile 和 SUSFS 规则。
+
+### 各内置能力的开启方式与注意事项
+
+- **FolkZygisk**：设置 → 功能 → FolkZygisk 打开 → 重启。主页显示 `内置 FolkZygisk · 已注入` 后，Zygisk 模块（如 LSPosed）才可用；已安装外部 Zygisk 提供者时它可能让位，按页面"运行详情"确认实际 provider。
+- **Sui**：先确保 FolkZygisk 已注入，再在功能页开启 Sui → 重启；主页 Sui 显示已启用后，在 Sui 页面给目标应用授权 Shizuku API。Sui 本身不是 Zygisk 提供者。
+- **Folk Mount**：设置 → 功能 → Folk Mount，可选 自动 / 内置 (Magic Mount) / 仅 Metamodule / 内置 (VFS)/NoMount / 关闭；修改只对下次启动生效，主页"模块挂载"显示本次实际 provider。日常用自动即可。
+- **NoMount**：由 Folk Mount 的 VFS 模式驱动（不是单独开关），详见 [NoMount 与旧元模块](#nomount-与旧元模块)。
+- **UTS View（内核信息伪装）**：设置 → 功能 → 内核信息伪装（UTS View）；可按应用或全局设置 `release` / `version` 等字段。字段必须保持自洽，错误组合可能引发兼容问题；UTS View 与 SUSFS 的"伪装 uname"不能同时占用身份伪装通道。
+- **网络隔离（net-isolate）**：设置 → 功能 → 网络隔离；选择普通隔离等模式并勾选目标应用，保存后立即更新内核规则。已有连接不保证立刻断开；不要误选系统组件或自身进程。
+- **SUSFS**：设置 → 功能 → SUSFS，按 [SUSFS 使用与隐藏规则](#susfs-使用与隐藏规则) 配置。
 
 ---
 
@@ -208,12 +231,26 @@ FinaSU 上游把这些称为 built-in capabilities（随 FinaSU 发布的 `ksud`
 
 ### 关于"伪装 cmdline / bootconfig"（可选进阶）
 
-- 当前内核 `/proc/cmdline` / bootconfig 中会带 `oplusboot.verifiedbootstate=orange`、`oplusboot.secure_type=3` 等解锁标志；普通系统属性可由 **功能 → FinaSU Hide** 处理，但它**不修改** `/proc/bootconfig` 和 `/proc/cmdline`。
+- 当前内核 `/proc/cmdline` 中会带 `oplusboot.verifiedbootstate=orange`、`oplusboot.secure_type=3` 等解锁标志；普通系统属性可由 **功能 → FinaSU Hide** 处理，但它**不修改** `/proc/bootconfig` 和 `/proc/cmdline`。
+- **FinaSU Hide 能做什么**：对已存在的属性进行伪装/清理（如 `ro.boot.vbmeta.device_state`、`ro.boot.verifiedbootstate`、`ro.boot.flash.locked`、`ro.boot.veritymode`、对应的 `vendor.boot.*`、`ro.boot.warranty_bit` / `ro.warranty_bit` / `ro.vendor.boot.warranty_bit` / `ro.vendor.warranty_bit`、`ro.secureboot.lockstate`、`ro.boot.realmebootstate`、`ro.boot.realme.lockstate`、`ro.debuggable`、`ro.adb.secure`、`ro.secure`，并删除存在的 `service.adb.root`）；不存在的属性不会凭空创建。
+- **FinaSU Hide 不能做什么**：不解决 Play Integrity / keybox / 硬件密钥认证，不改 `/proc/bootconfig`、`/proc/cmdline`，也不隐藏 USB 调试、无线调试或 ADB Root 期间的 `adbd` root 身份；需要这些配合 SUSFS 伪装和日常使用习惯。
 - 如果检测面需要 `cmdline`/`bootconfig` 也伪装：
-  1. 用 root 读取真实的 `/proc/bootconfig`（GKI 下 SUSFS 的 `SPOOF_CMDLINE_OR_BOOTCONFIG` 目标是 `/proc/bootconfig`）；
-  2. 把里面的解锁相关字段改成一致的自洽值（例如 `androidboot.verifiedbootstate` 改为 `green`、`androidboot.vbmeta.device_state` 改为 `locked`、`androidboot.flash.locked` 改为 `1`，保留其他字段格式不变）；
-  3. 打开 **SUSFS → 基础设置 → 伪装 cmdline / bootconfig**，粘贴文本（非空、少于 8192 UTF-8 字节，允许换行/制表符，不能包含其他控制字符），保存并应用/重启；
-  4. 想恢复真实值：点 **恢复真实 cmdline / bootconfig** 并立即应用。
+  1. 先给 Shell 临时 root（或使用 root 终端），读取真实 `/proc/bootconfig`（GKI 下 SUSFS 的 `SPOOF_CMDLINE_OR_BOOTCONFIG` 目标是 `/proc/bootconfig`）：
+
+     ```bash
+     adb shell su -c 'cat /proc/bootconfig' > bootconfig-original.txt
+     ```
+
+     FinaSU 默认没给 `Shell` root，`su` 会报不可用；在 FinaSU **超级用户 → Shell → 超级用户** 临时打开即可，用完关回去。
+  2. 检查其中与解锁相关的字段：
+
+     ```bash
+     grep -E 'verifiedboot|vbmeta|flash\.locked|verity|warranty|secureboot|realmeboot|lockstate' bootconfig-original.txt
+     ```
+
+  3. 只修改解锁相关字段并保持其他字段格式不变（例如 `androidboot.verifiedbootstate` 从 `orange` 改为 `green`、`androidboot.vbmeta.device_state` 从 `unlocked` 改为 `locked`、`androidboot.flash.locked` 从 `0` 改为 `1`、`androidboot.veritymode` 保持 `enforcing`；`oplusboot.*` 字段按真实内容处理，不要留下自相矛盾的组合）；
+  4. 打开 **SUSFS → 基础设置 → 伪装 cmdline / bootconfig**，粘贴修改后的文本（非空、少于 8192 UTF-8 字节，允许换行/制表符，不能包含其他控制字符），保存并应用/重启；
+  5. 重启后验证：用 root 读取 `/proc/bootconfig` 确认已替换，并检查检测 App 的效果；要恢复真实值：点 **恢复真实 cmdline / bootconfig** 并立即应用。
 - 不确定格式时不要凭感觉写：把真实 `/proc/bootconfig` 内容发给我，可以帮你生成一份要粘贴的替换文本。
 
 ### 共享设置被外部修改警告
@@ -229,17 +266,26 @@ FinaSU 上游把这些称为 built-in capabilities（随 FinaSU 发布的 `ksud`
 如果之前装过 `susfs_manager` 或 `nomount` 模块，卸载后建议检查并清理：
 
 ```bash
-# 确认模块目录已无旧模块
+# 1. 确认模块目录已无旧模块（或只剩你正常使用的模块）
 ls /data/adb/modules /data/adb/modules_update
 
-# 旧 SUSFS Manager 留下的配置/日志（FinaSU 不使用这些）
-# 路径示例：
-# /data/adb/ksu/susfs_config
-# /data/adb/ksu/log/susfs_post_fs_data.log
-# /data/adb/ksu/log/susfs_post_mount.log
-# /data/adb/ksu/log/susfs_service.log
-# /data/adb/ksu/log/susfs_boot_completed.log
-# /data/adb/ksu/log/mount.log
+# 2. 确认旧 SUSFS Manager 残留（FinaSU 不使用这些文件）；确认不需要后删除
+ls -l /data/adb/ksu/susfs_config \
+      /data/adb/ksu/log/susfs_post_fs_data.log \
+      /data/adb/ksu/log/susfs_post_mount.log \
+      /data/adb/ksu/log/susfs_service.log \
+      /data/adb/ksu/log/susfs_boot_completed.log \
+      /data/adb/ksu/log/mount.log 2>/dev/null
+
+rm -f /data/adb/ksu/susfs_config \
+      /data/adb/ksu/log/susfs_post_fs_data.log \
+      /data/adb/ksu/log/susfs_post_mount.log \
+      /data/adb/ksu/log/susfs_service.log \
+      /data/adb/ksu/log/susfs_boot_completed.log \
+      /data/adb/ksu/log/mount.log
+
+# 3. 可顺便清理旧的轮转日志（当前启动的日志仍在使用，按需清理）
+ls -l /data/adb/ksu/log
 ```
 
 - FinaSU 自己使用 `/data/adb/ksu/finasu-susfs/` 保存 SUSFS 配置，不要删除它。
@@ -272,19 +318,19 @@ ls /data/adb/modules /data/adb/modules_update
 
 ## 常见问题
 
-**Q：FinaSU 和 SukiSU 管理器能混用吗？**  
+**Q：FinaSU 和 SukiSU 管理器能混用吗？**
 A：不能。FinaSU 内核按官方 FinaSU 管理器签名（`0x2cc / 2d89b50a…`）校验，必须使用同一 Release 的 `FinaSU-manager.apk`（`me.yuki.fina`）；SukiSU 内核用 SukiSU 管理器。管理器不要单独升级，等下一次内核构建一起更新。
 
-**Q：旧的 NoMount 元模块要卸载吗？**  
+**Q：旧的 NoMount 元模块要卸载吗？**
 A：不是强制，但要用 FinaSU 内置 NoMount 就卸载/停用；保留的话 FinaSU 会让旧模块接管注入，内置 NoMount 后端不工作。详见 [NoMount 与旧元模块](#nomount-与旧元模块)。
 
-**Q：模块列表里怎么多了 `susfs_manager`？**  
+**Q：模块列表里怎么多了 `susfs_manager`？**
 A：那是第三方 SUSFS Manager 的自动配置模块残留（或你手动装的），不是 FinaSU 带来的；不用 SUSFS Manager 的话停用/卸载，规则改用 FinaSU 的 SUSFS 页面配置。
 
-**Q：为什么 `adb shell su` 报错 `inaccessible or not found`？**  
+**Q：为什么 `adb shell su` 报错 `inaccessible or not found`？**
 A：FinaSU 默认没有给 `Shell`（UID 2000）ROOT 权限，超级用户页显示 `UMOUNT`。需要时在 FinaSU **超级用户 → Shell → 超级用户** 临时打开（用完建议关掉）；这不是 root 丢失。
 
-**Q：怎么确认 FTDI / NoMount / SUSFS 真的编进内核了？**  
+**Q：怎么确认 FTDI / NoMount / SUSFS 真的编进内核了？**
 A：
 
 ```bash
@@ -292,14 +338,37 @@ adb shell "zcat /proc/config.gz | grep -E '^CONFIG_KSU_HOOK_SUSFS_INLINE=|^CONFI
 adb shell "ls -d /sys/module/ftdi_sio /sys/module/usbserial /sys/module/nomount"
 ```
 
-**Q：FinaSU Hide 开了，为什么 `/proc/bootconfig` 还能看到解锁状态？**  
+**Q：FinaSU Hide 开了，为什么 `/proc/bootconfig` 还能看到解锁状态？**
 A：FinaSU Hide 只处理部分系统属性（bootloader 解锁相关属性等），不改 `/proc/bootconfig` / `/proc/cmdline`；这部分要在 SUSFS → 基础设置里配置"伪装 cmdline / bootconfig"。
 
-**Q：改了 SUSFS 规则没生效？**  
+**Q：改了 SUSFS 规则没生效？**
 A：确认概览里已点 **保存 → 立即应用**，且需要重启的项已重启；再看"上次应用回执"是否有失败/跳过项。若从其他管理器切过来，不要保留两个写入方。
 
-**Q：怎么备份/恢复 SUSFS 配置？**  
+**Q：怎么备份/恢复 SUSFS 配置？**
 A：SUSFS 页面 → **导出 JSON** 保存；恢复时用 **导入 JSON**，导入后保存并按提示立即应用或重启。旧 SUSFS Manager 的规则不会自动迁移。
+
+**Q：怎么开启 FolkZygisk / Sui / UTS View / 网络隔离？**
+A：都在 FinaSU **设置 → 功能** 里：FolkZygisk 开启后重启；Sui 依赖已注入的 FolkZygisk；UTS View 按应用或全局配置内核字段并保持自洽；网络隔离选择模式和目标应用后立即写内核规则。详见 [各内置能力的开启方式与注意事项](#各内置能力的开启方式与注意事项)。
+
+**Q：为什么 FinaSU 全开版比默认版多了什么？**
+A：全开版把 workflow 所有 `enable_*` 打开（Droidspaces、cgroup 限制、NTsync、extras、USB 串口/FTDI、BBR 默认、nftables、NoMount），其中 cgroup 限制是实验项；默认版更保守。两者 FinaSU 内核能力和 SUSFS 子项相同。
+
+**Q：FinaSU 全开版已经验证过什么？**
+A：见 [已验证记录](#已验证记录2026-12-17-真机)。
+
+---
+
+## 已验证记录（2026-12-17 真机）
+
+构建与真机检查结果（FinaSU 全开版 `lineage-24.0-20261211-hummer-finasu-susfs-full`）：
+
+- **构建**：`manager=fina` + 全部 `enable_*`，成功编译并发布正式 Release；内核 `6.6.144-4k-g01ee97578159`（`v2.0.6-2021267c@HEAD`）。
+- **上游版本**：FinaSU `v2.0.6` @ `2021267c6a532ebe46354cfeb6211baf15919d13`；管理器 APK `FinaSU_v2.0.6_33434-release.apk`（`FinaSU-manager.apk`），v2 签名证书 `0x2cc / 2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458` 与内核校验值一致。
+- **内核配置守卫**：官方 `boot.img` 配置逐项比对通过；FinaSU 全能力自动发现并校验通过（14 项启用 / 5 项有意关闭）；SUSFS 10 子项、`CONFIG_NOMOUNT=y`、`CONFIG_KSU_HOOK_SUSFS_INLINE=y` 等全部生效。
+- **FinaSU Inline 检查**：上游 `kernel/tools/check_susfs_inline.sh` 通过，所有 `ksu_handle_*` 直调点存在。
+- **真机状态**：FinaSU 管理器识别为受信官方管理器（`me.yuki.fina` v2.0.6 / 33434-7）；主页显示 `SUSFS Inline Syscall Redirect`、`SUSFS v2.4.0 · Built-In`、SELinux 强制执行、Seccomp 过滤；FolkZygisk 已注入；模块挂载 `Built-in (Magic Mount)`。
+- **功能配置**：`/proc/config.gz` 确认 `CONFIG_USB_SERIAL=y`、`CONFIG_USB_SERIAL_FTDI_SIO=y`、`CONFIG_USB_SERIAL_CH341=y`、`CONFIG_USB_SERIAL_CP210X=y`、`CONFIG_USB_SERIAL_PL2303=y`、`CONFIG_NOMOUNT=y`、`CONFIG_KSU_SUSFS=y`、`CONFIG_KSU_HOOK_SUSFS_INLINE=y`；`/sys/module/ftdi_sio`、`/sys/module/usbserial`、`/sys/module/nomount` 已注册。
+- **SUSFS 与旧模块清理**：确认卸载 `susfs_manager` / `nomount` 后 `/data/adb/modules` 只剩正常模块、`/data/adb/modules_update` 为空；清理了旧 `susfs_config` 与旧模块日志；同步了功能页 `AVC 日志伪装` 运行值与 FinaSU 配置基线。
 
 ---
 
