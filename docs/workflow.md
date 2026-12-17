@@ -90,7 +90,7 @@ build 任务（约 13–20 分钟）
 每个 Release 的正文都有 `### SHA-256` 小节，列出 AK3 zip、辅助模块 zip（LogBox / NTsync-perm / BBR-enable）、`boot.img` 和管理器 APK 的校验值，刷前对一下即可，不用自己下载后再算。GitHub 侧也保存了同样的值，可以交叉验证：
 
 ```bash
-gh api repos/Dry-Earth/oneplus-sukisu-lineageos24/releases/tags/<tag> \
+gh api repos/Dry-Earth/oneplus-ace5Pro-hummer-kernel-root-LinaegeOS/releases/tags/<tag> \
   --jq '.assets[] | [.name, .digest] | @tsv'
 ```
 

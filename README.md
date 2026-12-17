@@ -1,6 +1,6 @@
 # Hummer Kernel (GKI 6.6)
 
-[![Build Kernel](https://github.com/Dry-Earth/oneplus-sukisu-lineageos24/actions/workflows/build.yml/badge.svg)](https://github.com/Dry-Earth/oneplus-sukisu-lineageos24/actions)
+[![Build Kernel](https://github.com/Dry-Earth/oneplus-ace5Pro-hummer-kernel-root-LinaegeOS/actions/workflows/build.yml/badge.svg)](https://github.com/Dry-Earth/oneplus-ace5Pro-hummer-kernel-root-LinaegeOS/actions)
 [![License: GPL-2.0](https://img.shields.io/badge/License-GPL%202.0-blue.svg)](https://opensource.org/licenses/GPL-2.0)
 [![Android](https://img.shields.io/badge/Android-17-green.svg)](https://www.android.com/)
 
@@ -9,7 +9,7 @@
 > [!IMPORTANT]
 > **本内核仅适用于 LineageOS 24.0（Android 17）。** crDroid、ColorOS 等其他系统请勿刷入——底包与 LineageOS 严格对齐。
 
-**Releases：** [github.com/Dry-Earth/oneplus-sukisu-lineageos24/releases](https://github.com/Dry-Earth/oneplus-sukisu-lineageos24/releases)
+**Releases：** [github.com/Dry-Earth/oneplus-ace5Pro-hummer-kernel-root-LinaegeOS/releases](https://github.com/Dry-Earth/oneplus-ace5Pro-hummer-kernel-root-LinaegeOS/releases)
 
 **原 README 完整单页版：** [README-legacy.md](README-legacy.md)（原版全文 + 已同步 FinaSU 使用指南/隐藏规则/设置，适合一次看全部内容）
 
