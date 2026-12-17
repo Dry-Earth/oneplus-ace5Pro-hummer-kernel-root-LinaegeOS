@@ -10,12 +10,14 @@ name: Build hummer kernel (LineageOS 24 + SukiSU Nova / FinaSU)
 #
 # 触发方式：
 #   - 手动：填 build_date（如 20261127）/ manifest_url / boot_img_url，留空取最新 24.0 nightly
-#   - 定时：每天检查一次最新 nightly，没有对应 Release 就自动编、自动发
+#   - 定时：每天多次巡检；最新 nightly 或管理器发了新 release 就自动编、自动发
+#     （18:00 默认版 / 19:00 cgroup 版 / 20:00 全开版 / 21:00 FinaSU 全开版，北京时间）
 #
 # 管理器：
 #   - sukisu（默认）：官方 SukiSU-Nova 仓库最新 release 的 arm64-v8a APK，
 #     内核签名校验（0x35c / 947ae944...）跟官方 APK 一致。
-#   - fina：FinaSU v2.0.6 built-in（SUSFS Inline 后端）+ 全部内置内核能力，
+#   - fina：自动解析 FinaSU 官方最新 release（tag / commit / APK / SHA-256），
+#     built-in（SUSFS Inline 后端）+ 全部内置内核能力 + 全部 SUSFS 子项，
 #     官方 APK 签名校验（0x2cc / 2d89b50a...）跟 FinaSU 官方 APK 一致。
 #
 # 注意：内核 commit 必须和手机当前 ROM 的 nightly 对应。先 OTA 到同一版本再刷内核。
@@ -102,6 +104,7 @@ on:
     - cron: "0 10 * * *"   # 默认版（北京时间 18:00）
     - cron: "0 11 * * *"   # cgroup 变体（北京时间 19:00）
     - cron: "0 12 * * *"   # 全开版（北京时间 20:00）
+    - cron: "0 13 * * *"   # FinaSU 全开版（北京时间 21:00）
 
 permissions:
   contents: write
@@ -128,13 +131,11 @@ env:
   # SukiSU Nova 官方仓库
   SUKISU_REPO: SukiSU-Nova/SukiSU-Nova
   SUKISU_REPO_URL: https://github.com/SukiSU-Nova/SukiSU-Nova
-  # FinaSU 官方仓库（固定 release；APK 签名证书 DER 0x2cc / 2d89b50a...）
+  # FinaSU 官方仓库：tag / commit / APK / SHA-256 在 resolve 阶段自动取最新 release。
+  # 下面两项是管理器签名证书（DER 长度 + SHA-256），构建内核与下载 APK 都按它校验；
+  # 仅当 FinaSU 更换签名密钥时才需要人工更新。
   FINASU_REPO: LyraVoid/FinaSU
   FINASU_REPO_URL: https://github.com/LyraVoid/FinaSU.git
-  FINASU_TAG: v2.0.6
-  FINASU_COMMIT: 2021267c6a532ebe46354cfeb6211baf15919d13
-  FINASU_APK_URL: https://github.com/LyraVoid/FinaSU/releases/download/v2.0.6/FinaSU_v2.0.6_33434-release.apk
-  FINASU_APK_SHA256: 7bdb0440d9b8cb01b915adc225c6eee0cf3f6d14545f090ac804bd2b4a2c8dad
   FINASU_EXPECTED_SIZE: "0x2cc"
   FINASU_EXPECTED_HASH: 2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
 
@@ -201,9 +202,16 @@ jobs:
           LOS_VERSION: ${{ env.LOS_VERSION }}
         run: |
           set -euo pipefail
-          # schedule 没有 inputs：18:00 默认版，19:00 cgroup 版，20:00 全开版
+          # schedule 没有 inputs：18:00 默认版，19:00 cgroup 版，20:00 全开版，21:00 FinaSU 全开版
           if [ -z "${ENABLE_CGROUP_LIMITS}" ]; then
-            if [ "${EVENT_SCHEDULE:-}" = "0 12 * * *" ]; then
+            if [ "${EVENT_SCHEDULE:-}" = "0 13 * * *" ]; then
+              # FinaSU full profile: latest official FinaSU release + every enable_* switch.
+              MANAGER=fina
+              profile="$(python3 scripts/full_profile.py .github/workflows/build.yml)"
+              test -n "${profile}"
+              eval "${profile}"
+              if [ -z "${TAG_SUFFIX:-}" ]; then TAG_SUFFIX=-full; fi
+            elif [ "${EVENT_SCHEDULE:-}" = "0 12 * * *" ]; then
               # Full profile: every enable_* input in build.yml, automatically.
               profile="$(python3 scripts/full_profile.py .github/workflows/build.yml)"
               test -n "${profile}"
@@ -260,23 +268,51 @@ jobs:
           SUKISU_REF_INPUT: ${{ inputs.sukisu_ref }}
           ENABLE_SUSFS: ${{ steps.meta.outputs.susfs }}
           FINASU_REPO: ${{ env.FINASU_REPO }}
-          FINASU_TAG: ${{ env.FINASU_TAG }}
-          FINASU_COMMIT: ${{ env.FINASU_COMMIT }}
-          FINASU_APK_URL: ${{ env.FINASU_APK_URL }}
-          FINASU_APK_SHA256: ${{ env.FINASU_APK_SHA256 }}
         run: |
           set -euo pipefail
           if [ "${MANAGER}" = "fina" ]; then
-            test -n "${FINASU_TAG}" && test -n "${FINASU_COMMIT}" \
-              && test -n "${FINASU_APK_URL}" && test -n "${FINASU_APK_SHA256}" \
-              || { echo "::error::FinaSU pin is incomplete"; exit 1; }
+            # FinaSU 官方最新稳定 release（/releases/latest 自动跳过 prerelease / draft）
+            release_json=$(gh api "repos/${FINASU_REPO}/releases/latest")
+            tag=$(printf '%s' "${release_json}" | jq -r '.tag_name // empty')
+            prerelease=$(printf '%s' "${release_json}" | jq -r '.prerelease // false')
+            draft=$(printf '%s' "${release_json}" | jq -r '.draft // false')
+            test -n "${tag}" && [ "${prerelease}" = "false" ] && [ "${draft}" = "false" ] \
+              || { echo "::error::FinaSU latest release is not a stable published release"; exit 1; }
+
+            # 官方 release workflow 只上传一个管理器 APK：
+            # <app>_v<versionName>_<versionCode>-<buildType>.apk
+            apks=$(printf '%s' "${release_json}" \
+              | jq -c '[.assets[] | select(.name | test("^[^_]+_v.+_[0-9]+-[a-z]+\\.apk$"))]')
+            apk_count=$(printf '%s' "${apks}" | jq -r 'length')
+            if [ "${apk_count}" != "1" ]; then
+              echo "::error::FinaSU release ${tag} has ${apk_count} manager APK assets (expected 1)"
+              printf '%s\n' "${release_json}" | jq -r '.assets[].name' || true
+              exit 1
+            fi
+            asset=$(printf '%s' "${apks}" | jq -c '.[0]')
+            apk_source=$(printf '%s' "${asset}" | jq -r '.name // empty')
+            apk_url=$(printf '%s' "${asset}" | jq -r '.browser_download_url // empty')
+            apk_sha=$(printf '%s' "${asset}" | jq -r '.digest // empty' | sed 's/^sha256://')
+            test -n "${apk_source}" && test -n "${apk_url}" \
+              || { echo "::error::FinaSU release ${tag} has an incomplete APK asset"; exit 1; }
+            case "${apk_source}" in
+              *"_${tag}_"*) ;;
+              *) echo "::error::FinaSU APK ${apk_source} does not match release tag ${tag}"; exit 1 ;;
+            esac
+            printf '%s' "${apk_sha}" | grep -Eq '^[0-9a-f]{64}$' \
+              || { echo "::error::FinaSU APK ${apk_source} has no sha256 digest"; exit 1; }
+            commit=$(gh api "repos/${FINASU_REPO}/commits/${tag}" --jq '.sha // empty')
+            printf '%s' "${commit}" | grep -Eq '^[0-9a-f]{40}$' \
+              || { echo "::error::cannot resolve FinaSU commit for ${tag}"; exit 1; }
+
+            echo "FinaSU latest release: ${tag} @ ${commit}, asset ${apk_source}"
             {
-              echo "tag=${FINASU_TAG}"
+              echo "tag=${tag}"
               echo "apk_name=FinaSU-manager.apk"
-              echo "apk_url=${FINASU_APK_URL}"
-              echo "apk_sha256=${FINASU_APK_SHA256}"
-              echo "driver_ref=${FINASU_TAG}"
-              echo "driver_commit=${FINASU_COMMIT}"
+              echo "apk_url=${apk_url}"
+              echo "apk_sha256=${apk_sha}"
+              echo "driver_ref=${tag}"
+              echo "driver_commit=${commit}"
               echo "repo=${FINASU_REPO}"
             } | tee -a "${GITHUB_OUTPUT}"
             exit 0
@@ -491,7 +527,13 @@ jobs:
           test -f FinaSU/kernel/Kbuild
           test -f FinaSU/kernel/tools/check_susfs_inline.sh
           grep -q 'config KSU_HOOK_SUSFS_INLINE' FinaSU/kernel/Kconfig
+          test -f FinaSU/kernel/Kconfig
           echo "FinaSU ${MANAGER_TAG} @ ${MANAGER_COMMIT}"
+          # 自动发现 FinaSU Kconfig 里的全部 KSU* 能力开关（新增能力无需手改 fragment）
+          python3 "${GITHUB_WORKSPACE}/scripts/finasu_capabilities.py" \
+            --kconfig "${GITHUB_WORKSPACE}/FinaSU/kernel/Kconfig" \
+            --out "${RUNNER_TEMP}/finasu-capabilities.config"
+          echo "FINASU_CAPABILITIES_FRAGMENT=${RUNNER_TEMP}/finasu-capabilities.config" >> "${GITHUB_ENV}"
           cd ws/common
           sh "${GITHUB_WORKSPACE}/FinaSU/kernel/setup.sh" --dir "${GITHUB_WORKSPACE}/FinaSU"
           test -L drivers/kernelsu
@@ -911,6 +953,10 @@ jobs:
           if [ "${ENABLE_NOMOUNT}" = "true" ]; then
             args+=(--fragment config/hummer_nomount.config)
           fi
+          if [ "${MANAGER}" = "fina" ]; then
+            test -s "${FINASU_CAPABILITIES_FRAGMENT:?}"
+            args+=(--fragment "${FINASU_CAPABILITIES_FRAGMENT}")
+          fi
           python3 scripts/prepare_config.py "${args[@]}"
           cd ws/common
           make ARCH=arm64 LLVM=1 olddefconfig
@@ -1004,6 +1050,9 @@ jobs:
             test "$(git -C "${GITHUB_WORKSPACE}/FinaSU" rev-parse HEAD)" = "${MANAGER_COMMIT}"
             grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
             grep -q 'ksu_handle_setresuid' kernel/sys.c
+            python3 "${GITHUB_WORKSPACE}/scripts/finasu_capabilities.py" \
+              --kconfig "${GITHUB_WORKSPACE}/FinaSU/kernel/Kconfig" \
+              --assert-config .config
             echo "FinaSU built-in source and options verified"
           fi
           if [ "${ENABLE_DROIDSPACES}" = "true" ]; then
@@ -1272,6 +1321,13 @@ jobs:
           curl -fL --retry 3 --retry-all-errors -o "${MANAGER_APK_NAME}" "${MANAGER_APK_URL}"
           if [ -n "${MANAGER_APK_SHA256}" ]; then
             echo "${MANAGER_APK_SHA256}  ${MANAGER_APK_NAME}" | sha256sum -c -
+          fi
+          if [ "${MANAGER}" = "fina" ]; then
+            # 与内核 KSU_EXPECTED_SIZE/HASH 相同：确认新版 APK 仍是同一签名证书
+            python3 "${GITHUB_WORKSPACE}/scripts/verify_apk_signer.py" \
+              "${MANAGER_APK_NAME}" \
+              --size "${FINASU_EXPECTED_SIZE}" \
+              --hash "${FINASU_EXPECTED_HASH}"
           fi
           ls -lh "${MANAGER_APK_NAME}"
 
