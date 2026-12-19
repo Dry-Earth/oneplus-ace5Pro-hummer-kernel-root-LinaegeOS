@@ -10,10 +10,10 @@ every exported symbol that takes struct net gets a new CRC and the official
 vendor modules refuse to load.
 
 All real nf_tables per-net state already lives in struct nftables_pernet and is
-allocated through net_generic().  The only thing left in struct net is the
-8-bit generation cursor.  Move that cursor into struct nftables_pernet and drop
-the struct net member, so struct net stays byte-for-byte identical to the
-official build.
+allocated through net_generic().  The only things left in struct net are the
+8-bit generation cursor (and, since Linux 6.6.164, the dump base sequence).
+Move those fields into struct nftables_pernet and drop the struct net member,
+so struct net stays byte-for-byte identical to the official build.
 
 Usage: python3 scripts/apply_nftables_netns_patch.py <kernel-tree>
 """
@@ -86,11 +86,26 @@ def main() -> int:
     end += len(PERTNET_END)
     block = nft[start:end]
 
+    api = api_path.read_text(encoding="utf-8")
+    core = core_path.read_text(encoding="utf-8")
+
+    # Linux 6.6.164 added netns_nftables::base_seq (bump generation counter,
+    # invalidate dumps in progress).  It is per-net state just like gencursor,
+    # so keep it in nftables_pernet too.
+    needs_base_seq = "net->nft.base_seq" in api or "net->nft.base_seq" in core
     if "\tu8\t\t\tgencursor;" not in block:
         validate = "\tu8\t\t\tvalidate_state;\n"
         if block.count(validate) != 1:
             fail("nf_tables.h: validate_state field not found")
-        block = block.replace(validate, validate + "\tu8\t\t\tgencursor;\n")
+        extra = "\tu8\t\t\tgencursor;\n"
+        if needs_base_seq:
+            extra += "\tunsigned int\t\tbase_seq;\n"
+        block = block.replace(validate, validate + extra)
+    elif needs_base_seq and "\tunsigned int\t\tbase_seq;" not in block:
+        validate = "\tu8\t\t\tvalidate_state;\n"
+        if block.count(validate) != 1:
+            fail("nf_tables.h: validate_state field not found")
+        block = block.replace(validate, validate + "\tunsigned int\t\tbase_seq;\n")
 
     nft = nft[:start] + nft[end:]
     nft = replace_once(nft, GEN_ANCHOR, block + GEN_ANCHOR, "nf_tables.h")
@@ -108,25 +123,27 @@ def main() -> int:
     nft_path.write_text(nft, encoding="utf-8", newline="\n")
 
     # 3. Commit path and packet path.
-    api = api_path.read_text(encoding="utf-8")
-    api = replace_once(
-        api,
-        "net->nft.gencursor = nft_gencursor_next(net);",
-        "nft_pernet(net)->gencursor = nft_gencursor_next(net);",
-        "nf_tables_api.c",
-    )
+    api = api.replace("net->nft.gencursor", "nft_pernet(net)->gencursor")
+    api = api.replace("net->nft.base_seq", "nft_pernet(net)->base_seq")
+    if "net->nft.gencursor" in api or "net->nft.base_seq" in api:
+        fail("nf_tables_api.c: net->nft reference left")
+    if "net->nft" in api:
+        fail("nf_tables_api.c: unknown net->nft member, extend the patch")
+    if api.count("nft_pernet(net)->gencursor") < 1:
+        fail("nf_tables_api.c: gencursor assignment not patched")
+    if needs_base_seq and api.count("nft_pernet(net)->base_seq") < 1:
+        fail("nf_tables_api.c: base_seq accessors not patched")
     api_path.write_text(api, encoding="utf-8", newline="\n")
 
-    core = core_path.read_text(encoding="utf-8")
-    core = replace_once(
-        core,
-        "READ_ONCE(net->nft.gencursor)",
-        "READ_ONCE(nft_pernet(net)->gencursor)",
-        "nf_tables_core.c",
-    )
+    core = core.replace("net->nft.gencursor", "nft_pernet(net)->gencursor")
+    if "net->nft" in core:
+        fail("nf_tables_core.c: net->nft reference left")
+    if core.count("nft_pernet(net)->gencursor") < 1:
+        fail("nf_tables_core.c: genbit read not patched")
     core_path.write_text(core, encoding="utf-8", newline="\n")
 
-    print("nftables netns patch applied: struct net layout unchanged")
+    extra = " + base_seq" if needs_base_seq else ""
+    print(f"nftables netns patch applied: struct net layout unchanged (gencursor{extra} moved)")
     return 0
 
 
